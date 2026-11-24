@@ -109,8 +109,8 @@ func (c *Client) newSocket() (*socketConn, error) {
 		c.baseURL,
 		c.socketioLogger,
 		c.httpClient,
-		c.jar,
 		c.requestHeaderSet,
+		c.tlsConfig,
 		func() { c.connectionLost(conn) },
 	)
 	if err != nil {

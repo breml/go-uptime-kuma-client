@@ -2,6 +2,7 @@ package kuma
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -108,8 +109,8 @@ func hideUserinfo(baseURL string) string {
 }
 
 // newSocketIOClient builds the socket.io client for baseURL with transports
-// that carry the cookies in jar: the long-polling requests through httpClient,
-// which holds the same jar, and the WebSocket handshake through
+// that carry the cookies in the jar of httpClient: the long-polling requests
+// through httpClient itself, and the WebSocket handshake through
 // cookieWebSocket.
 //
 // The library's own transports take neither a cookie jar nor a header, and an
@@ -132,8 +133,8 @@ func newSocketIOClient(
 	baseURL string,
 	logger socketio.Logger,
 	httpClient *http.Client,
-	jar http.CookieJar,
 	headers *requestHeaderSet,
+	tlsConfig *tls.Config,
 	onClose func(),
 ) (*socketio.Client, error) {
 	parsed, err := url.Parse(baseURL)
@@ -147,7 +148,7 @@ func newSocketIOClient(
 
 	wsTransport, err := enginews.NewTransport(
 		enginews.WithLogger(logger),
-		enginews.WithWebSocket(&cookieWebSocket{jar: jar, headers: headers}),
+		enginews.WithWebSocket(&cookieWebSocket{jar: httpClient.Jar, headers: headers, tlsConfig: tlsConfig}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create websocket transport: %w", err)
@@ -286,9 +287,10 @@ func (t *asyncPongTransport) nextPong() bool {
 // the payload limit at x/net's 32 MiB instead of the library's 4 MiB, see
 // maxPollingPayloadSize.
 type cookieWebSocket struct {
-	jar     http.CookieJar
-	headers *requestHeaderSet
-	conn    *websocket.Conn
+	jar       http.CookieJar
+	headers   *requestHeaderSet
+	tlsConfig *tls.Config
+	conn      *websocket.Conn
 }
 
 // Dial opens the WebSocket connection with the jar's cookies and the
@@ -299,6 +301,10 @@ func (w *cookieWebSocket) Dial(ctx context.Context, target *url.URL, origin *url
 	config, err := websocket.NewConfig(target.String(), origin.String())
 	if err != nil {
 		return fmt.Errorf("create websocket config: %w", err)
+	}
+
+	if w.tlsConfig != nil {
+		config.TlsConfig = w.tlsConfig.Clone()
 	}
 
 	if cookie := cookieHeader(w.jar, target); cookie != "" {
