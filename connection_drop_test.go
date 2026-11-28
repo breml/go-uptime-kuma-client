@@ -1,6 +1,7 @@
 package kuma_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,9 @@ const (
 // silent, with a margin.
 const silentDropDetection = 2 * (dropSilentPingInterval + dropSilentPingTimeout) * time.Millisecond
 
+// fakePongPacket is the engine.io pong a client answers a ping with.
+const fakePongPacket = "3"
+
 // dropMode is how a fake server loses the connection.
 type dropMode int
 
@@ -81,6 +85,11 @@ type droppingPollingServer struct {
 	// heldCommands.
 	holdCommands atomic.Bool
 	heldCommands atomic.Int64
+	// holdPongs does the same for the request of every pong, see heldPongs.
+	holdPongs atomic.Bool
+	heldPongs atomic.Int64
+	// commands counts the commands received after the login.
+	commands atomic.Int64
 
 	dropped     chan struct{}
 	dropOnce    sync.Once
@@ -89,7 +98,7 @@ type droppingPollingServer struct {
 }
 
 func newDroppingPollingServer(mode dropMode) *droppingPollingServer {
-	return &droppingPollingServer{
+	server := &droppingPollingServer{
 		fakeSocketIOServer: &fakeSocketIOServer{
 			messages: make(chan []byte, 20),
 			eventsAfterLogin: []string{
@@ -97,9 +106,6 @@ func newDroppingPollingServer(mode dropMode) *droppingPollingServer {
 				`42["notificationList",[]]`,
 				`42["statusPageList",{}]`,
 			},
-			// Every command after the login stays unanswered, so one can be
-			// in flight when the connection drops.
-			onCommand:    func(string, string) {},
 			pingInterval: dropSilentPingInterval,
 			pingTimeout:  dropSilentPingTimeout,
 		},
@@ -107,6 +113,12 @@ func newDroppingPollingServer(mode dropMode) *droppingPollingServer {
 		dropped:  make(chan struct{}),
 		released: make(chan struct{}),
 	}
+
+	// Every command after the login stays unanswered, so one can be in flight
+	// when the connection drops.
+	server.onCommand = func(string, string) { server.commands.Add(1) }
+
+	return server
 }
 
 func (s *droppingPollingServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -128,13 +140,7 @@ func (s *droppingPollingServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 	}
 
 	if r.Method != http.MethodGet {
-		if s.holdCommands.Load() {
-			s.holdCommand(w, r)
-
-			return
-		}
-
-		s.fakeSocketIOServer.ServeHTTP(w, r)
+		s.servePost(w, r)
 
 		return
 	}
@@ -159,9 +165,9 @@ func (s *droppingPollingServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 	}
 }
 
-// holdCommand holds a POST that carries a socket.io event open until the server
-// is released, and answers any other, such as a pong.
-func (s *droppingPollingServer) holdCommand(w http.ResponseWriter, r *http.Request) {
+// servePost holds a POST the test asked to hold open until the server is
+// released, see holdCommands and holdPongs, and serves any other.
+func (s *droppingPollingServer) servePost(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "read body", http.StatusInternalServerError)
@@ -169,13 +175,19 @@ func (s *droppingPollingServer) holdCommand(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if !carriesEvent(body) {
-		w.WriteHeader(http.StatusOK)
+	switch {
+	case s.holdCommands.Load() && carriesEvent(body):
+		s.heldCommands.Add(1)
+
+	case s.holdPongs.Load() && string(body) == fakePongPacket:
+		s.heldPongs.Add(1)
+
+	default:
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		s.fakeSocketIOServer.ServeHTTP(w, r)
 
 		return
 	}
-
-	s.heldCommands.Add(1)
 
 	select {
 	case <-s.released:
@@ -465,6 +477,37 @@ func TestCommandSendHeld(t *testing.T) {
 
 				requireDropDetected(t, result, dropped, 0)
 			})
+		})
+	}
+}
+
+// TestConnectionDropPongHeld covers a server that goes silent before it
+// answers the request of a pong: over long polling the pong is an HTTP request
+// bounded by nothing but the connection, and waiting for it must not keep the
+// client from noticing the missed heartbeat.
+func TestConnectionDropPongHeld(t *testing.T) {
+	for commandName, command := range dropCommands() {
+		t.Run(commandName, func(t *testing.T) {
+			server := newDroppingPollingServer(dropSilent)
+			dropClient := newDropClient(t, server)
+
+			result := startCommand(t, dropClient, command)
+
+			require.Eventually(t, func() bool {
+				return server.commands.Load() > 0
+			}, time.Second, 10*time.Millisecond, "the command must have been received")
+
+			server.holdPongs.Store(true)
+
+			require.Eventually(t, func() bool {
+				return server.heldPongs.Load() > 0
+			}, time.Second, 10*time.Millisecond, "a pong must have been on the wire")
+
+			dropped := time.Now()
+
+			server.drop()
+
+			requireDropDetected(t, result, dropped, silentDropDetection)
 		})
 	}
 }
