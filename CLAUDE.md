@@ -100,7 +100,8 @@ operations concurrently over a single client):
   side, since a client that polls gets the post-login lists in one body. Over
   long polling a pong is sent on its own goroutine (`asyncPongTransport`): the
   library sends it on the one that watches the heartbeat, so a POST the server
-  never answers would hide the drop.
+  never answers would hide the drop. One pong is in flight at a time, and the
+  pings that arrive meanwhile are answered by one more.
 - A connection that drops for good (closed, session forgotten, heartbeat
   missed) is reported by the engine.io `close` handler, which the socket.io
   client does not pass on; `connectionLost()` (`socket.go`) fails the commands

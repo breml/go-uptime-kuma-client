@@ -47,6 +47,9 @@ const silentDropDetection = 2 * (dropSilentPingInterval + dropSilentPingTimeout)
 // fakePongPacket is the engine.io pong a client answers a ping with.
 const fakePongPacket = "3"
 
+// fakeNoopPacket is the engine.io packet that carries nothing.
+const fakeNoopPacket = "6"
+
 // dropMode is how a fake server loses the connection.
 type dropMode int
 
@@ -88,6 +91,10 @@ type droppingPollingServer struct {
 	// holdPongs does the same for the request of every pong, see heldPongs.
 	holdPongs atomic.Bool
 	heldPongs atomic.Int64
+	// stopPings ends an idle poll with a noop instead of a ping.
+	stopPings atomic.Bool
+	// pings counts the pings sent.
+	pings atomic.Int64
 	// commands counts the commands received after the login.
 	commands atomic.Int64
 
@@ -156,6 +163,14 @@ func (s *droppingPollingServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 		_, _ = w.Write(msg)
 
 	case <-ping.C:
+		if s.stopPings.Load() {
+			_, _ = w.Write([]byte(fakeNoopPacket))
+
+			return
+		}
+
+		s.pings.Add(1)
+
 		_, _ = w.Write([]byte(fakePingPacket))
 
 	case <-s.dropped:
@@ -510,6 +525,46 @@ func TestConnectionDropPongHeld(t *testing.T) {
 			requireDropDetected(t, result, dropped, silentDropDetection)
 		})
 	}
+}
+
+// TestPongsHeld covers a server that keeps pinging without answering the
+// request of a pong: the pongs must not pile up, and the one still owed has to
+// be sent once the request ends.
+func TestPongsHeld(t *testing.T) {
+	const pings = 5
+
+	server := newDroppingPollingServer(dropSilent)
+	// Long enough for the connection to outlive the pings, which the test
+	// stops.
+	server.pingTimeout = 5000
+	server.holdPongs.Store(true)
+
+	newDropClient(t, server)
+
+	require.Eventually(t, func() bool {
+		return server.heldPongs.Load() > 0
+	}, time.Second, 10*time.Millisecond, "a pong must have been on the wire")
+
+	sent := server.pings.Load()
+
+	require.Eventually(t, func() bool {
+		return server.pings.Load() >= sent+pings
+	}, 5*time.Second, 10*time.Millisecond, "the client must keep polling while a pong is held")
+
+	server.stopPings.Store(true)
+	time.Sleep(4 * dropSilentPingInterval * time.Millisecond)
+
+	require.EqualValues(t, 1, server.heldPongs.Load(), "only one pong may be in flight")
+
+	server.release()
+
+	require.Eventually(t, func() bool {
+		return server.heldPongs.Load() == 2
+	}, time.Second, 10*time.Millisecond, "the owed pong must be sent")
+
+	time.Sleep(4 * dropSilentPingInterval * time.Millisecond)
+
+	require.EqualValues(t, 2, server.heldPongs.Load(), "the owed pongs must be sent as one")
 }
 
 // startCommand sends command on client and returns where its error arrives.

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	engineio "github.com/maldikhan/go.socket.io/engine.io/v4/client"
@@ -162,10 +163,22 @@ type enginePollingTransport = enginepolling.Transport
 // keep the missed heartbeat from being noticed, and the connection from being
 // reported lost. The request ends with the connection's context, which
 // connectionLost and teardown cancel.
+//
+// Only one pong is in flight at a time, so a server that keeps pinging without
+// answering cannot pile up goroutines and requests. The pings that arrive
+// meanwhile are answered by one more pong afterwards. They cannot be ignored,
+// because the server may have taken the pong in flight and pinged again before
+// its answer arrived here.
 type asyncPongTransport struct {
 	*enginePollingTransport
 
 	logger socketio.Logger
+
+	mu sync.Mutex
+	// sending is whether a pong is in flight, owed whether another one has to
+	// follow it. Both are guarded by mu.
+	sending bool
+	owed    bool
 }
 
 // SendMessage sends message, and does not wait for it to be sent if it is a
@@ -177,14 +190,46 @@ func (t *asyncPongTransport) SendMessage(message []byte) error {
 		return t.enginePollingTransport.SendMessage(message)
 	}
 
-	go func() {
-		err := t.enginePollingTransport.SendMessage(message)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.sending {
+		t.owed = true
+
+		return nil
+	}
+
+	t.sending = true
+
+	go t.sendPongs()
+
+	return nil
+}
+
+// sendPongs sends a pong, and another one for as long as one is owed.
+func (t *asyncPongTransport) sendPongs() {
+	for {
+		err := t.enginePollingTransport.SendMessage([]byte(pongPacket))
 		if err != nil {
 			t.logger.Errorf("send pong: %s", err)
 		}
-	}()
 
-	return nil
+		if !t.nextPong() {
+			return
+		}
+	}
+}
+
+// nextPong reports whether a pong is owed, and takes it. If none is, no pong is
+// in flight anymore.
+func (t *asyncPongTransport) nextPong() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	t.sending = t.owed
+	t.owed = false
+
+	return t.sending
 }
 
 // cookieWebSocket is the socket.io library's WebSocket implementation with two
