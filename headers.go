@@ -49,7 +49,7 @@ const userAgentHeaderName = "User-Agent"
 // included: a redirect turns the POSTs of the login and the long polling into
 // GETs without a body, and the WebSocket handshake follows none. New reports
 // such a redirect with the base URL to use instead, as far as the redirect
-// tells it.
+// tells it, see RedirectError.
 //
 // The headers are copied when the option is called, so changing h afterwards
 // changes nothing. Names are canonicalised; values that one h holds under two
@@ -57,16 +57,17 @@ const userAgentHeaderName = "User-Agent"
 // the option more than once adds up; a header named again replaces the values
 // it had.
 //
-// New rejects what would break the protocol or the transport: a name or value
-// that is not a valid HTTP header field, and the headers the client, net/http
-// or the WebSocket handshake set themselves (Host, Origin, Connection,
-// Upgrade, Accept, Accept-Encoding, Content-Type, Content-Length,
-// Transfer-Encoding, TE, Trailer and Sec-WebSocket-*). A configured Cookie is
-// appended to the cookies of the client's own jar rather than replacing them,
-// so the session cookie of a 3.x server still gets through. Authorization is
-// accepted for a scheme other than Bearer, for a reverse proxy in front of the
-// server that wants HTTP basic auth; a Bearer token belongs in WithAPIKey,
-// and an Authorization header next to WithAPIKey is an error.
+// New rejects, with a RequestConfigError, what would break the protocol or
+// the transport: a name or value that is not a valid HTTP header field, and
+// the headers the client, net/http or the WebSocket handshake set themselves
+// (Host, Origin, Connection, Upgrade, Accept, Accept-Encoding, Content-Type,
+// Content-Length, Transfer-Encoding, TE, Trailer and Sec-WebSocket-*). A
+// configured Cookie is appended to the cookies of the client's own jar
+// rather than replacing them, so the session cookie of a 3.x server still
+// gets through. Authorization is accepted for a scheme other than Bearer,
+// for a reverse proxy in front of the server that wants HTTP basic auth; a
+// Bearer token belongs in WithAPIKey, and an Authorization header next to
+// WithAPIKey is an error.
 func WithHeaders(h http.Header) Option {
 	names := make([]string, 0, len(h))
 	for name := range h {
@@ -189,10 +190,11 @@ var ErrAPIKeyRejected = errors.New(
 // reach the server on the WebSocket handshake but not on the HTTP requests.
 func (c *Client) buildRequestHeaders(base *url.URL) error {
 	if base.User != nil && (c.apiKey != "" || len(c.headers.Values(authorizationHeaderName)) > 0) {
-		return errors.New(
-			"base url: userinfo (user:password@) sets an Authorization header of its own, " +
+		return &RequestConfigError{
+			Option: RequestConfigBaseURL,
+			message: "base url: userinfo (user:password@) sets an Authorization header of its own, " +
 				"which cannot be combined with WithAPIKey or an Authorization header from WithHeaders",
-		)
+		}
 	}
 
 	headers, err := c.requestHeaders()
@@ -225,7 +227,11 @@ func (c *Client) requestHeaders() (http.Header, error) {
 
 	if c.userAgent != "" {
 		if !httpguts.ValidHeaderFieldValue(c.userAgent) {
-			return nil, errors.New("headers: WithUserAgent: not a valid header value")
+			return nil, &RequestConfigError{
+				Option:  RequestConfigUserAgent,
+				Header:  userAgentHeaderName,
+				message: "headers: WithUserAgent: not a valid header value",
+			}
 		}
 
 		headers.Set(userAgentHeaderName, c.userAgent)
@@ -238,7 +244,11 @@ func (c *Client) requestHeaders() (http.Header, error) {
 		}
 
 		if len(headers.Values(authorizationHeaderName)) > 0 {
-			return nil, errors.New("headers: WithAPIKey sets the Authorization header that WithHeaders sets too")
+			return nil, &RequestConfigError{
+				Option:  RequestConfigHeaders,
+				Header:  authorizationHeaderName,
+				message: "headers: WithAPIKey sets the Authorization header that WithHeaders sets too",
+			}
 		}
 
 		headers.Set(authorizationHeaderName, "Bearer "+c.apiKey)
@@ -277,21 +287,40 @@ func validateHeaders(headers http.Header) error {
 
 	for _, name := range names {
 		if !httpguts.ValidHeaderFieldName(name) {
-			return fmt.Errorf("headers: %q is not a valid header name", name)
+			return &RequestConfigError{
+				Option:  RequestConfigHeaders,
+				Header:  name,
+				message: fmt.Sprintf("headers: %q is not a valid header name", name),
+			}
 		}
 
 		if slices.Contains(reservedHeaders(), name) ||
 			strings.HasPrefix(strings.ToLower(name), "sec-websocket-") {
-			return fmt.Errorf("headers: %s is set by the client or its transport and cannot be configured", name)
+			return &RequestConfigError{
+				Option: RequestConfigHeaders,
+				Header: name,
+				message: fmt.Sprintf(
+					"headers: %s is set by the client or its transport and cannot be configured",
+					name,
+				),
+			}
 		}
 
 		for _, value := range headers[name] {
 			if !httpguts.ValidHeaderFieldValue(value) {
-				return fmt.Errorf("headers: %s: not a valid header value", name)
+				return &RequestConfigError{
+					Option:  RequestConfigHeaders,
+					Header:  name,
+					message: fmt.Sprintf("headers: %s: not a valid header value", name),
+				}
 			}
 
 			if name == authorizationHeaderName && hasBearerPrefix(value) {
-				return errors.New("headers: Authorization: a Bearer token is an API key, use WithAPIKey")
+				return &RequestConfigError{
+					Option:  RequestConfigHeaders,
+					Header:  name,
+					message: "headers: Authorization: a Bearer token is an API key, use WithAPIKey",
+				}
 			}
 		}
 	}
@@ -302,15 +331,24 @@ func validateHeaders(headers http.Header) error {
 // validateAPIKey rejects a key WithAPIKey documents as invalid.
 func validateAPIKey(key string) error {
 	if hasBearerPrefix(key) {
-		return errors.New("api key: pass the key without the Bearer prefix")
+		return &RequestConfigError{
+			Option:  RequestConfigAPIKey,
+			message: "api key: pass the key without the Bearer prefix",
+		}
 	}
 
 	if strings.IndexFunc(key, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-		return errors.New("api key: the key contains whitespace or control characters")
+		return &RequestConfigError{
+			Option:  RequestConfigAPIKey,
+			message: "api key: the key contains whitespace or control characters",
+		}
 	}
 
 	if !httpguts.ValidHeaderFieldValue("Bearer " + key) {
-		return errors.New("api key: not a valid header value")
+		return &RequestConfigError{
+			Option:  RequestConfigAPIKey,
+			message: "api key: not a valid header value",
+		}
 	}
 
 	return nil
@@ -417,8 +455,9 @@ func sameOrigin(base *url.URL, target *url.URL) bool {
 
 // checkRedirect is the redirect policy of the client's http.Client: it
 // follows a redirect only within the server's origin, see sameOrigin, and no
-// more than ten of them, as net/http does by default. A non-empty note is
-// added to the error, see redirectNote.
+// more than ten of them, as net/http does by default. Leaving the origin is
+// refused with a RedirectError, which a non-empty note is added to, see
+// redirectNote.
 func checkRedirect(base *url.URL, note string) func(req *http.Request, via []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= maxRedirects {
@@ -430,22 +469,19 @@ func checkRedirect(base *url.URL, note string) func(req *http.Request, via []*ht
 		}
 
 		from := via[len(via)-1].URL
-		suggestion := suggestBaseURL(base, via[0].URL, req.URL)
 
-		msg := fmt.Sprintf("redirect from %s to %s leaves the server's origin; %s",
-			from.Redacted(), req.URL.Redacted(), suggestion)
-
-		if strings.EqualFold(from.Hostname(), req.URL.Hostname()) &&
-			from.Scheme == "http" && req.URL.Scheme == "https" {
-			msg = fmt.Sprintf("redirect from %s to %s upgrades to https; %s",
-				from.Redacted(), req.URL.Redacted(), suggestion)
-		}
-
+		advice := suggestBaseURL(base, via[0].URL, req.URL)
 		if note != "" {
-			msg += ", " + note
+			advice += ", " + note
 		}
 
-		return errors.New(msg)
+		return &RedirectError{
+			From: from.Redacted(),
+			To:   req.URL.Redacted(),
+			HTTPSUpgrade: strings.EqualFold(from.Hostname(), req.URL.Hostname()) &&
+				from.Scheme == "http" && req.URL.Scheme == "https",
+			advice: advice,
+		}
 	}
 }
 

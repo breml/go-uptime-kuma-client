@@ -680,6 +680,8 @@ func TestCheckRedirect(t *testing.T) {
 		target    string
 		sensitive bool
 		wantErr   []string
+
+		wantUpgrade bool
 	}{
 		{
 			name:   "within the origin",
@@ -696,16 +698,18 @@ func TestCheckRedirect(t *testing.T) {
 			},
 		},
 		{
-			name:    "the upgrade to https",
-			base:    "http://kuma.example.com",
-			target:  "https://kuma.example.com/api/auth/ok",
-			wantErr: []string{"upgrades to https", "use https://kuma.example.com as the base URL"},
+			name:        "the upgrade to https",
+			base:        "http://kuma.example.com",
+			target:      "https://kuma.example.com/api/auth/ok",
+			wantErr:     []string{"upgrades to https", "use https://kuma.example.com as the base URL"},
+			wantUpgrade: true,
 		},
 		{
-			name:    "the upgrade keeps the base path",
-			base:    "http://kuma.example.com/kuma",
-			target:  "https://kuma.example.com/kuma/api/auth/ok",
-			wantErr: []string{"upgrades to https", "use https://kuma.example.com/kuma as the base URL"},
+			name:        "the upgrade keeps the base path",
+			base:        "http://kuma.example.com/kuma",
+			target:      "https://kuma.example.com/kuma/api/auth/ok",
+			wantErr:     []string{"upgrades to https", "use https://kuma.example.com/kuma as the base URL"},
+			wantUpgrade: true,
 		},
 		{
 			name:    "to a path that is not the request's",
@@ -753,6 +757,13 @@ func TestCheckRedirect(t *testing.T) {
 				return
 			}
 
+			var redirectErr *kuma.RedirectError
+
+			require.ErrorAs(t, err, &redirectErr)
+			require.ErrorIs(t, err, kuma.ErrRedirectRefused)
+			require.Equal(t, tc.base+"/api/auth/ok", redirectErr.From)
+			require.Equal(t, tc.target, redirectErr.To)
+			require.Equal(t, tc.wantUpgrade, redirectErr.HTTPSUpgrade)
 			require.ErrorContains(t, err, tc.base+"/api/auth/ok")
 
 			for _, want := range tc.wantErr {
@@ -774,6 +785,12 @@ func TestCheckRedirect(t *testing.T) {
 		err = kuma.CheckRedirect(base, "")(request("https://admin:s3cret@kuma.example.com/api/auth/ok"), via)
 		require.ErrorContains(t, err, "upgrades to https")
 		require.NotContains(t, err.Error(), "s3cret")
+
+		var redirectErr *kuma.RedirectError
+
+		require.ErrorAs(t, err, &redirectErr)
+		require.Equal(t, "http://admin:xxxxx@kuma.example.com/api/auth/ok", redirectErr.From)
+		require.Equal(t, "https://admin:xxxxx@kuma.example.com/api/auth/ok", redirectErr.To)
 	})
 
 	t.Run("no more than ten redirects", func(t *testing.T) {
@@ -790,7 +807,10 @@ func TestCheckRedirect(t *testing.T) {
 		require.NoError(t, check(request("http://kuma.example.com/hop"), via))
 
 		via = append(via, request("http://kuma.example.com/hop"))
-		require.ErrorContains(t, check(request("http://kuma.example.com/hop"), via), "stopped after 10 redirects")
+
+		err = check(request("http://kuma.example.com/hop"), via)
+		require.ErrorContains(t, err, "stopped after 10 redirects")
+		require.NotErrorIs(t, err, kuma.ErrRedirectRefused)
 	})
 }
 
@@ -973,6 +993,17 @@ func TestProbeStatus(t *testing.T) {
 				require.ErrorContains(t, err, "Content-Type "+strconv.Quote(tc.contentType))
 				require.ErrorContains(t, err, server.URL+"/api/auth/ok")
 				require.ErrorContains(t, err, "WithHeaders")
+				require.ErrorIs(t, err, kuma.ErrAuthSchemeProbe)
+
+				var probeErr *kuma.ProbeError
+
+				require.ErrorAs(t, err, &probeErr)
+				require.Equal(t, kuma.ProbeError{
+					URL:         server.URL + "/api/auth/ok",
+					FinalURL:    server.URL + "/api/auth/ok",
+					StatusCode:  tc.status,
+					ContentType: tc.contentType,
+				}, *probeErr)
 				require.Nil(t, client)
 
 				return
@@ -1014,6 +1045,19 @@ func TestProbeRedirectedWithinTheOrigin(t *testing.T) {
 	)
 	require.ErrorContains(t, err, "was redirected to "+server.URL+"/oauth2/sign_in")
 	require.NotErrorIs(t, err, kuma.ErrAPIKeyUnsupported)
+	require.ErrorIs(t, err, kuma.ErrAuthSchemeProbe)
+	require.NotErrorIs(t, err, kuma.ErrRedirectRefused)
+
+	var probeErr *kuma.ProbeError
+
+	require.ErrorAs(t, err, &probeErr)
+	require.Equal(t, kuma.ProbeError{
+		URL:         server.URL + "/api/auth/ok",
+		FinalURL:    server.URL + "/oauth2/sign_in",
+		Redirected:  true,
+		StatusCode:  http.StatusOK,
+		ContentType: "text/html",
+	}, *probeErr)
 	require.Nil(t, client)
 }
 
@@ -1037,5 +1081,11 @@ func TestProbeErrorHidesPassword(t *testing.T) {
 	require.ErrorContains(t, err, "status 502")
 	require.ErrorContains(t, err, "admin:xxxxx@")
 	require.NotContains(t, err.Error(), "s3cret")
+
+	var probeErr *kuma.ProbeError
+
+	require.ErrorAs(t, err, &probeErr)
+	require.Contains(t, probeErr.URL, "admin:xxxxx@")
+	require.Contains(t, probeErr.FinalURL, "admin:xxxxx@")
 	require.Nil(t, client)
 }

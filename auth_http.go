@@ -228,7 +228,8 @@ type twoFactorEnableResponse struct {
 // catch-all, 200 on 2.5.x), a 404 and a 429 without better-auth's header.
 // Anything else - an access proxy refusing the request with a 401 or 403, a
 // redirect not followed, a 5xx - says nothing about the server behind it and
-// is reported as an error rather than guessed.
+// is reported as an error rather than guessed. Every answer reported as an
+// error is a ProbeError.
 //
 // The second result is the evidence the scheme was settled on, for an error
 // that depends on it, see ErrAPIKeyUnsupported.
@@ -257,13 +258,16 @@ func (a *betterAuthClient) detectAuthScheme(ctx context.Context) (AuthScheme, st
 	shownURL := req.URL.Redacted()
 	contentType := resp.Header.Get("Content-Type")
 
-	if resp.Request.URL.String() != req.URL.String() {
-		return AuthSchemeAuto, "", fmt.Errorf(
-			"connect to server: detect auth scheme: GET %s was redirected to %s, which neither "+
-				"Uptime Kuma 2.x nor 3.x does; an access proxy in front of the server may be "+
-				"redirecting to its sign-in (check WithHeaders), or pin the scheme with WithAuthScheme",
-			shownURL, resp.Request.URL.Redacted(),
-		)
+	probeErr := &ProbeError{
+		URL:         shownURL,
+		FinalURL:    resp.Request.URL.Redacted(),
+		Redirected:  resp.Request.URL.String() != req.URL.String(),
+		StatusCode:  resp.StatusCode,
+		ContentType: contentType,
+	}
+
+	if probeErr.Redirected {
+		return AuthSchemeAuto, "", fmt.Errorf("connect to server: %w", probeErr)
 	}
 
 	evidence := fmt.Sprintf("detected from GET %s: status %d, Content-Type %q", shownURL, resp.StatusCode, contentType)
@@ -282,12 +286,7 @@ func (a *betterAuthClient) detectAuthScheme(ctx context.Context) (AuthScheme, st
 		return AuthSchemeSocket, evidence, nil
 
 	default:
-		return AuthSchemeAuto, "", fmt.Errorf(
-			"connect to server: detect auth scheme: GET %s answered status %d with Content-Type %q, "+
-				"which is neither Uptime Kuma 2.x nor 3.x; an access proxy in front of the server may "+
-				"be rejecting the request (check WithHeaders), or pin the scheme with WithAuthScheme",
-			shownURL, resp.StatusCode, contentType,
-		)
+		return AuthSchemeAuto, "", fmt.Errorf("connect to server: %w", probeErr)
 	}
 }
 

@@ -219,6 +219,22 @@ naming both URLs and, where the redirect tells it, the base URL to use instead
 (the `https` one, for an upgrade). URLs in errors never show a password from
 the base URL.
 
+### Connection errors
+
+`New` reports these failures as typed errors, for `errors.Is` and `errors.As`:
+
+- `ErrInvalidRequestConfig` (`*RequestConfigError`): `New` rejected the
+  headers, the User-Agent or the API key, `WithAPIKey` next to other
+  credentials or `WithAutosetup`, or userinfo in the base URL next to a key or
+  an `Authorization` header. Trying again does not help. `Option` and `Header`
+  name what to change.
+- `ErrRedirectRefused` (`*RedirectError`): a redirect leaves the base URL's
+  origin. `HTTPSUpgrade` is set for `http` to `https` on the same host.
+- `ErrAuthSchemeProbe` (`*ProbeError`): the request that tells 2.x and 3.x
+  apart got an answer neither gives, such as an access proxy's 403 or a
+  redirect within the origin. It carries the status, the content type and the
+  final URL.
+
 ### Uptime Kuma 2.x and 3.x
 
 Uptime Kuma 3.0 moved its login from the Socket.IO connection to HTTP

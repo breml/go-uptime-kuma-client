@@ -117,6 +117,10 @@ operations concurrently over a single client):
   others get only the UA, and `checkRedirect` refuses every redirect off that
   origin, for every client, an http to https upgrade included.
   `validateHeaders` rejects reserved headers.
+- `request_errors.go` holds the typed errors of what fails before the login:
+  `RequestConfigError`, `RedirectError` and `ProbeError`, each wrapping its
+  sentinel. A new check of the request configuration in `New` returns a
+  `RequestConfigError`.
 - `WithAPIKey` (`Authorization: Bearer`) works on 3.x only (`apiEnabled` on):
   no HTTP login, the `session` event on connect means logged in, and
   `loginRequired` is `ErrAPIKeyRejected`. On 2.x `New` fails with

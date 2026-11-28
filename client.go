@@ -677,6 +677,13 @@ func setupDatabase(ctx context.Context, httpClient *http.Client, baseURL string)
 // with WithAPIKey fails with ErrAPIKeyUnsupported against a 2.x server and
 // with ErrAPIKeyRejected when a 3.x server refuses the key.
 //
+// What goes wrong before the login has typed errors too, for errors.Is and
+// errors.As: ErrInvalidRequestConfig (RequestConfigError) for rejected
+// headers, User-Agent, API key or base URL userinfo, ErrRedirectRefused
+// (RedirectError) for a redirect that leaves the base URL's origin, and
+// ErrAuthSchemeProbe (ProbeError) for an answer to the auth scheme probe that
+// no Uptime Kuma gives.
+//
 //nolint:revive // Complexity is necessary for complete client initialization and event setup
 func New(ctx context.Context, baseURL string, username string, password string, opts ...Option) (*Client, error) {
 	c := &Client{
