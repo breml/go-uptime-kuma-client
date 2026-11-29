@@ -166,9 +166,9 @@ type enginePollingTransport = enginepolling.Transport
 //
 // Only one pong is in flight at a time, so a server that keeps pinging without
 // answering cannot pile up goroutines and requests. The pings that arrive
-// meanwhile are answered by one more pong afterwards. They cannot be ignored,
-// because the server may have taken the pong in flight and pinged again before
-// its answer arrived here.
+// meanwhile are answered by one more pong once that request has ended; until
+// then, none is sent. They cannot be ignored, because the server may have taken
+// the pong in flight and pinged again before its answer arrived here.
 type asyncPongTransport struct {
 	*enginePollingTransport
 
@@ -182,8 +182,9 @@ type asyncPongTransport struct {
 }
 
 // SendMessage sends message, and does not wait for it to be sent if it is a
-// pong. A pong that fails is only logged, which is all the engine.io client
-// does about it too.
+// pong. A pong whose request fails is only logged, which is all the engine.io
+// client does about it too. The library does not check the status of the
+// response, so a pong the server rejects counts as sent.
 func (t *asyncPongTransport) SendMessage(message []byte) error {
 	if string(message) != pongPacket {
 		//nolint:wrapcheck // a transport passes its errors on as they are.
