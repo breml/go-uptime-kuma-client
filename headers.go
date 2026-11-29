@@ -191,7 +191,7 @@ var ErrAPIKeyRejected = errors.New(
 func (c *Client) buildRequestHeaders(base *url.URL) error {
 	if base.User != nil && (c.apiKey != "" || len(c.headers.Values(authorizationHeaderName)) > 0) {
 		return &RequestConfigError{
-			Option: RequestConfigBaseURL,
+			Option: RequestConfigUserinfo,
 			message: "base url: userinfo (user:password@) sets an Authorization header of its own, " +
 				"which cannot be combined with WithAPIKey or an Authorization header from WithHeaders",
 		}

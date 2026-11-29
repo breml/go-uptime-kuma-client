@@ -28,16 +28,22 @@ const (
 	// RequestConfigAPIKey stands for WithAPIKey.
 	RequestConfigAPIKey RequestConfigOption = "WithAPIKey"
 
-	// RequestConfigBaseURL stands for the base URL given to New.
+	// RequestConfigBaseURL stands for the base URL given to New, which is
+	// invalid.
 	RequestConfigBaseURL RequestConfigOption = "base URL"
+
+	// RequestConfigUserinfo stands for the userinfo (user:password@) in a base
+	// URL that is valid otherwise.
+	RequestConfigUserinfo RequestConfigOption = "base URL userinfo"
 )
 
 // RequestConfigError is returned by New when it rejects the headers, the
 // User-Agent or the API key it is configured with, WithAPIKey next to another
-// credential or WithAutosetup, a base URL that does not parse or whose scheme
-// is not http, https, ws or wss, or a base URL with userinfo next to an API key
-// or an Authorization header. New rejects them before it sends any request,
-// and another attempt with the same configuration fails the same way.
+// credential or WithAutosetup, a base URL that does not parse, has no host or
+// whose scheme is not http, https, ws or wss, or a base URL with userinfo next
+// to an API key or an Authorization header. New rejects them before it sends
+// any request, and another attempt with the same configuration fails the same
+// way.
 //
 // What the server makes of an API key is not a RequestConfigError, see
 // ErrAPIKeyUnsupported, ErrAPIKeySetupRequired and ErrAPIKeyRejected.
@@ -46,7 +52,7 @@ const (
 type RequestConfigError struct {
 	// Option is what has to change. For an Authorization header next to
 	// WithAPIKey that is RequestConfigHeaders, for userinfo next to either of
-	// them, or an invalid base URL, RequestConfigBaseURL, and for WithAPIKey next to another credential
+	// them RequestConfigUserinfo, and for WithAPIKey next to another credential
 	// or WithAutosetup RequestConfigAPIKey.
 	Option RequestConfigOption
 
@@ -58,7 +64,9 @@ type RequestConfigError struct {
 }
 
 // Error tells what is wrong with the configuration, without the value of a
-// header, the API key or a password in the base URL.
+// header or the API key. Of a rejected base URL it hides everything before an
+// @ (or %40), and so a password there. A password in a malformed base URL
+// without either, such as "http://admin:password", is shown.
 func (e *RequestConfigError) Error() string {
 	if e.message == "" {
 		return ErrInvalidRequestConfig.Error()
@@ -74,12 +82,13 @@ func (*RequestConfigError) Unwrap() error {
 
 // RedirectError is returned when the client refuses to follow a redirect that
 // leaves the origin of the base URL, see WithHeaders. A redirect within that
-// origin is followed, but fails the auth scheme probe, see ProbeError.
+// origin is followed, but fails the auth scheme probe unless it leads back to
+// the URL of the probe, see ProbeError.
 //
 // It wraps ErrRedirectRefused.
 type RedirectError struct {
-	// From is the URL that answered with the redirect, with a password in it
-	// redacted, see url.URL.Redacted.
+	// From is the URL that answered with the redirect, with a password in its
+	// userinfo redacted, see ProbeError.URL.
 	From string
 
 	// To is the URL the redirect leads to, redacted like From.
@@ -127,18 +136,20 @@ func (*RedirectError) Unwrap() error {
 //
 // It wraps ErrAuthSchemeProbe, and Err where it is set.
 type ProbeError struct {
-	// URL is the URL of the probe, with a password in it redacted, see
-	// url.URL.Redacted.
+	// URL is the URL of the probe, with a password in its userinfo redacted,
+	// see url.URL.Redacted. A slash in a password that is not percent-encoded
+	// can make it part of the path, which is not redacted.
 	URL string
 
-	// FinalURL is the URL that gave the (last) answer, redacted like URL. It is the
-	// same as URL unless Redirected is set.
+	// FinalURL is the URL that gave the (last) answer, redacted like URL.
 	FinalURL string
 
-	// Redirected reports whether the probe was redirected to another URL within
-	// the origin of the base URL. The redirect alone makes the probe fail, whatever
+	// Redirected reports whether FinalURL is another URL than URL, within the
+	// origin of the base URL. That alone makes the probe fail, whatever
 	// StatusCode and ContentType are: they describe the answer of FinalURL,
-	// such as the 200 of a sign-in page.
+	// such as the 200 of a sign-in page. It is not set if the redirects led
+	// back to URL. In a loop it depends on where the client stopped, so check
+	// Err as well to tell whether a redirect made the probe fail.
 	Redirected bool
 
 	// StatusCode is the HTTP status of the answer.
@@ -147,8 +158,9 @@ type ProbeError struct {
 	// ContentType is the Content-Type header of the answer, as it was sent.
 	ContentType string
 
-	// Err is why the redirect in the answer could not be followed, and nil for
-	// any other answer. StatusCode and ContentType are those of that redirect.
+	// Err is why net/http failed to follow the redirect in the answer, and nil
+	// for any other answer, a redirect status without a Location included.
+	// StatusCode and ContentType are those of that redirect.
 	Err error
 }
 

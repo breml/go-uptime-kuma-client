@@ -1061,6 +1061,71 @@ func TestProbeRedirectedWithinTheOrigin(t *testing.T) {
 	require.Nil(t, client)
 }
 
+// TestProbeRedirectedBack covers a probe that a proxy in front of the server
+// redirects away and back, such as to set a cookie: the answer is read like
+// one without a redirect, and Redirected is not set.
+func TestProbeRedirectedBack(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusForbidden} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			fake := &fakeAckServer{messages: make(chan []byte, 32)}
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/auth/ok":
+					_, err := r.Cookie("checked")
+					if err != nil {
+						http.Redirect(w, r, "/check", http.StatusFound)
+
+						return
+					}
+
+					w.Header().Set("Content-Type", "text/html")
+					w.WriteHeader(status)
+
+				case "/check":
+					http.SetCookie(w, &http.Cookie{Name: "checked", Value: "1", Path: "/"})
+					http.Redirect(w, r, "/api/auth/ok", http.StatusFound)
+
+				default:
+					fake.ServeHTTP(w, r)
+				}
+			}))
+
+			t.Cleanup(func() {
+				server.CloseClientConnections()
+				server.Close()
+			})
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			client, err := kuma.New(ctx, server.URL, "admin", "admin1", kuma.WithConnectTimeout(5*time.Second))
+
+			if status == http.StatusOK {
+				require.NoError(t, err)
+
+				t.Cleanup(func() { _ = client.Disconnect() })
+
+				require.Equal(t, kuma.AuthSchemeSocket, client.AuthScheme())
+
+				return
+			}
+
+			require.Nil(t, client)
+
+			var probeErr *kuma.ProbeError
+
+			require.ErrorAs(t, err, &probeErr)
+			require.Equal(t, kuma.ProbeError{
+				URL:         server.URL + "/api/auth/ok",
+				FinalURL:    server.URL + "/api/auth/ok",
+				StatusCode:  status,
+				ContentType: "text/html",
+			}, *probeErr)
+		})
+	}
+}
+
 // TestProbeRedirectNotFollowed covers the redirects of the probe that net/http
 // gives up on: they are answers no Uptime Kuma gives, not network failures.
 func TestProbeRedirectNotFollowed(t *testing.T) {

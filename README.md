@@ -216,8 +216,12 @@ server or proxy that upgrades `http` to `https`: a redirect turns the POSTs of
 the login and the Socket.IO long polling into bodyless GETs and the WebSocket
 handshake follows none, so it never worked reliably. `New` fails with an error
 naming both URLs and, where the redirect tells it, the base URL to use instead
-(the `https` one, for an upgrade). URLs in errors never show a password from
-the base URL.
+(the `https` one, for an upgrade). A password in the userinfo
+(`user:password@`) of a valid base URL is redacted in the URLs the client puts
+in its errors. Percent-encode special characters in it: a malformed base URL
+such as `http://admin:password` (no `@`), or a password with an unencoded slash
+that Go reads as part of the path (`http://admin:123/password@host`), can still
+show up in an error.
 
 ### Connection errors
 
@@ -225,16 +229,18 @@ the base URL.
 
 - `ErrInvalidRequestConfig` (`*RequestConfigError`): `New` rejected the
   headers, the User-Agent or the API key, `WithAPIKey` next to other
-  credentials or `WithAutosetup`, an invalid base URL, or userinfo in the base
-  URL next to a key or an `Authorization` header. Trying again does not help.
+  credentials or `WithAutosetup`, an invalid base URL
+  (`RequestConfigBaseURL`), or userinfo in the base URL next to a key or an
+  `Authorization` header (`RequestConfigUserinfo`). Trying again does not help.
   `Option` and `Header` name what to change.
 - `ErrRedirectRefused` (`*RedirectError`): a redirect leaves the base URL's
   origin. `HTTPSUpgrade` is set for `http` to `https` on the same host.
 - `ErrAuthSchemeProbe` (`*ProbeError`): the request that tells 2.x and 3.x
   apart got an answer neither gives, such as an access proxy's 403 or a
-  redirect within the origin, a redirect loop included. It carries the status,
-  the content type and the final URL, and in `Err` why a redirect could not be
-  followed.
+  redirect to another URL within the origin, a redirect loop included. It
+  carries the status, the content type and the final URL. `Redirected` is set
+  if that is not the probe's URL, and `Err` tells why a redirect could not be
+  followed. In a loop `Redirected` may be unset, so check both.
 
 ### Uptime Kuma 2.x and 3.x
 

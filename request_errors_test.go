@@ -98,14 +98,14 @@ func TestRequestConfigError(t *testing.T) {
 			name:       "userinfo next to an API key",
 			userinfo:   "user:secret@",
 			opts:       []kuma.Option{kuma.WithAPIKey(fakeAPIKey)},
-			wantOption: kuma.RequestConfigBaseURL,
+			wantOption: kuma.RequestConfigUserinfo,
 			wantPrefix: "base url: userinfo",
 		},
 		{
 			name:       "userinfo next to an Authorization header",
 			userinfo:   "user:secret@",
 			opts:       []kuma.Option{basicAuth},
-			wantOption: kuma.RequestConfigBaseURL,
+			wantOption: kuma.RequestConfigUserinfo,
 			wantPrefix: "base url: userinfo",
 		},
 	}
@@ -133,8 +133,9 @@ func TestRequestConfigError(t *testing.T) {
 }
 
 // TestInvalidBaseURL covers that a base URL New rejects is a
-// RequestConfigError, and that its message shows no part of a password, also
-// where the URL does not parse or has its password outside of the userinfo.
+// RequestConfigError, and that its message shows no part of a password before
+// an @ or %40, also where the URL does not parse or has its password outside
+// of the userinfo.
 func TestInvalidBaseURL(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -169,12 +170,52 @@ func TestInvalidBaseURL(t *testing.T) {
 		{
 			name:    "invalid port with a password",
 			baseURL: "http://admin:s3cret@kuma.invalid:port",
-			want:    `parse base url: "xxxxx@kuma.invalid:port" is not a valid URL`,
+			want:    `parse base url: "xxxxx@kuma.invalid:port" is not a valid URL; check its host and port, and, if`,
 		},
 		{
 			name:    "password with a slash",
 			baseURL: "http://admin:s3cret/s3cret@kuma.invalid",
 			want:    `parse base url: "xxxxx@kuma.invalid" is not a valid URL`,
+		},
+		{
+			name:    "invalid port with an at sign in the path",
+			baseURL: "http://kuma.invalid:port/a@b",
+			want:    `parse base url: "xxxxx@b" is not a valid URL; check its host and port, and, if`,
+		},
+		{
+			name:    "password with an encoded at sign after it",
+			baseURL: "http://admin:s3cret%40kuma.invalid",
+			want:    `parse base url: "xxxxx%40kuma.invalid" is not a valid URL`,
+		},
+		{
+			name:    "missing scheme with an encoded at sign",
+			baseURL: "admin:s3cret%40kuma.invalid",
+			want:    `base url "xxxxx%40kuma.invalid": unsupported scheme "admin"`,
+		},
+		{
+			name:    "no host",
+			baseURL: "http://",
+			want:    `base url "http://": no host`,
+		},
+		{
+			name:    "no slashes",
+			baseURL: "http:kuma.invalid",
+			want:    `base url "http:kuma.invalid": no host`,
+		},
+		{
+			name:    "no slashes with a password",
+			baseURL: "http:admin:s3cret@kuma.invalid",
+			want:    `base url "xxxxx@kuma.invalid": no host`,
+		},
+		{
+			name:    "one slash with a password",
+			baseURL: "ws:/admin:s3cret@kuma.invalid",
+			want:    `base url "xxxxx@kuma.invalid": no host`,
+		},
+		{
+			name:    "userinfo without a host",
+			baseURL: "http://admin:s3cret@",
+			want:    `base url "xxxxx@": no host`,
 		},
 	}
 

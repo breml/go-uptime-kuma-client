@@ -91,8 +91,8 @@ operations concurrently over a single client):
   HTTP with better-auth and a session cookie the socket.io handshake carries
   (`AuthSchemeHTTP`). `New` detects the scheme with `GET /api/auth/ok` before
   connecting: JSON on a 2xx (or better-auth's 429) means 3.x, non-JSON on a
-  2xx, 404 or 429 means 2.x; anything else, including a redirected probe, is
-  an error rather than a guess (`detectAuthScheme`).
+  2xx, 404 or 429 means 2.x; anything else, including a probe that ends at
+  another URL, is an error rather than a guess (`detectAuthScheme`).
 - The socket.io client (upstream `maldikhan/go.socket.io`) is built with
   cookie-aware transports in `transport.go`. Its automatic reconnect is off
   (a reconnected 2.x socket is not logged in; `Resync()` reconnects), and the

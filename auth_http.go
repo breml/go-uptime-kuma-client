@@ -213,10 +213,12 @@ type twoFactorEnableResponse struct {
 // about the sign-in, which reports its own refusal with the wait the server
 // asked for.
 //
-// Neither line redirects the probe, so an answer that took a redirect, within
-// the server's origin (others are refused, see checkRedirect), comes from
-// something in front of the server, such as an access proxy sending the client
-// to its sign-in page, and is reported as an error.
+// Neither line redirects the probe, so an answer from another URL, after a
+// redirect within the server's origin (others are refused, see checkRedirect),
+// comes from something in front of the server, such as an access proxy sending
+// the client to its sign-in page, and is reported as an error. An answer after
+// redirects that lead back to the probe's URL, such as those of a proxy that
+// sets a cookie, is read like a direct one.
 //
 // The status is read before the media type. JSON on a 2xx (a 3.x server
 // answers the probe with 200) means 3.x, and so does better-auth's 429, which
