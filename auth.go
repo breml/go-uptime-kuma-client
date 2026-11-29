@@ -318,17 +318,19 @@ func (c *Client) useAPIKey(creds *credentials) error {
 	}
 
 	if creds.hasAny() || c.totpSources > 0 {
-		return errors.New(
-			"credentials: WithAPIKey cannot be combined with a username and password, " +
+		return &RequestConfigError{
+			Option: RequestConfigAPIKey,
+			message: "credentials: WithAPIKey cannot be combined with a username and password, " +
 				"WithSessionToken, WithTOTPSecret or WithTOTPCode",
-		)
+		}
 	}
 
 	if c.autosetup {
-		return errors.New(
-			"credentials: WithAPIKey cannot be combined with WithAutosetup: a server that " +
+		return &RequestConfigError{
+			Option: RequestConfigAPIKey,
+			message: "credentials: WithAPIKey cannot be combined with WithAutosetup: a server that " +
 				"is not set up has no API keys, and the setup takes a username and password",
-		)
+		}
 	}
 
 	creds.apiKey = c.apiKey

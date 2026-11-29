@@ -34,11 +34,26 @@ const defaultPollingInterval = 10 * time.Second
 const maxPollingPayloadSize = websocket.DefaultMaxPayloadBytes
 
 // httpBaseURL returns baseURL with a ws or wss scheme rewritten to the http
-// scheme the server's HTTP endpoints are reached on, parsed.
+// scheme the server's HTTP endpoints are reached on, parsed. A URL it rejects
+// is a RequestConfigError that hides what may be a user name and password, see
+// hideUserinfo.
 func httpBaseURL(baseURL string) (*url.URL, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse base url: %w", err)
+		message := fmt.Sprintf("parse base url: %s", err)
+
+		// The cause quotes parts of the URL too, such as the start of a
+		// password with a slash in it as an invalid port.
+		if hidden := hideUserinfo(baseURL); hidden != baseURL {
+			message = fmt.Sprintf(
+				"parse base url: %q is not a valid URL; check its host and port, and, if it has a "+
+					"user name and password, that special characters in them are percent-encoded "+
+					"and the @ after them is not",
+				hidden,
+			)
+		}
+
+		return nil, &RequestConfigError{Option: RequestConfigBaseURL, message: message}
 	}
 
 	switch parsed.Scheme {
@@ -51,7 +66,19 @@ func httpBaseURL(baseURL string) (*url.URL, error) {
 	case "http", "https":
 
 	default:
-		return nil, fmt.Errorf("base url %q: unsupported scheme %q", baseURL, parsed.Scheme)
+		return nil, &RequestConfigError{
+			Option:  RequestConfigBaseURL,
+			message: fmt.Sprintf("base url %q: unsupported scheme %q", hideUserinfo(baseURL), parsed.Scheme),
+		}
+	}
+
+	// Not Hostname: a host of just a port, such as ":3001", is dialed as the
+	// local system.
+	if parsed.Host == "" {
+		return nil, &RequestConfigError{
+			Option:  RequestConfigBaseURL,
+			message: fmt.Sprintf("base url %q: no host", hideUserinfo(baseURL)),
+		}
 	}
 
 	parsed.Path = strings.TrimSuffix(parsed.Path, "/")
@@ -59,6 +86,25 @@ func httpBaseURL(baseURL string) (*url.URL, error) {
 	parsed.Fragment = ""
 
 	return parsed, nil
+}
+
+// hideUserinfo replaces everything up to the last @ in a rejected base URL, or
+// up to the last %40, an encoded @, if it has no @. url.URL.Redacted is no help
+// there: it takes a URL that parses, and finds no password in one such as
+// "admin:password@host", whose scheme is missing. A URL with neither is
+// returned as it is: in "http://admin:password", nothing tells the password
+// from a mistyped port.
+func hideUserinfo(baseURL string) string {
+	at := strings.LastIndex(baseURL, "@")
+	if at < 0 {
+		at = strings.LastIndex(baseURL, "%40")
+	}
+
+	if at < 0 {
+		return baseURL
+	}
+
+	return "xxxxx" + baseURL[at:]
 }
 
 // newSocketIOClient builds the socket.io client for baseURL with transports

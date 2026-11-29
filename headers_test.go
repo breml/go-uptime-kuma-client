@@ -680,6 +680,8 @@ func TestCheckRedirect(t *testing.T) {
 		target    string
 		sensitive bool
 		wantErr   []string
+
+		wantUpgrade bool
 	}{
 		{
 			name:   "within the origin",
@@ -696,16 +698,18 @@ func TestCheckRedirect(t *testing.T) {
 			},
 		},
 		{
-			name:    "the upgrade to https",
-			base:    "http://kuma.example.com",
-			target:  "https://kuma.example.com/api/auth/ok",
-			wantErr: []string{"upgrades to https", "use https://kuma.example.com as the base URL"},
+			name:        "the upgrade to https",
+			base:        "http://kuma.example.com",
+			target:      "https://kuma.example.com/api/auth/ok",
+			wantErr:     []string{"upgrades to https", "use https://kuma.example.com as the base URL"},
+			wantUpgrade: true,
 		},
 		{
-			name:    "the upgrade keeps the base path",
-			base:    "http://kuma.example.com/kuma",
-			target:  "https://kuma.example.com/kuma/api/auth/ok",
-			wantErr: []string{"upgrades to https", "use https://kuma.example.com/kuma as the base URL"},
+			name:        "the upgrade keeps the base path",
+			base:        "http://kuma.example.com/kuma",
+			target:      "https://kuma.example.com/kuma/api/auth/ok",
+			wantErr:     []string{"upgrades to https", "use https://kuma.example.com/kuma as the base URL"},
+			wantUpgrade: true,
 		},
 		{
 			name:    "to a path that is not the request's",
@@ -753,6 +757,13 @@ func TestCheckRedirect(t *testing.T) {
 				return
 			}
 
+			var redirectErr *kuma.RedirectError
+
+			require.ErrorAs(t, err, &redirectErr)
+			require.ErrorIs(t, err, kuma.ErrRedirectRefused)
+			require.Equal(t, tc.base+"/api/auth/ok", redirectErr.From)
+			require.Equal(t, tc.target, redirectErr.To)
+			require.Equal(t, tc.wantUpgrade, redirectErr.HTTPSUpgrade)
 			require.ErrorContains(t, err, tc.base+"/api/auth/ok")
 
 			for _, want := range tc.wantErr {
@@ -774,6 +785,12 @@ func TestCheckRedirect(t *testing.T) {
 		err = kuma.CheckRedirect(base, "")(request("https://admin:s3cret@kuma.example.com/api/auth/ok"), via)
 		require.ErrorContains(t, err, "upgrades to https")
 		require.NotContains(t, err.Error(), "s3cret")
+
+		var redirectErr *kuma.RedirectError
+
+		require.ErrorAs(t, err, &redirectErr)
+		require.Equal(t, "http://admin:xxxxx@kuma.example.com/api/auth/ok", redirectErr.From)
+		require.Equal(t, "https://admin:xxxxx@kuma.example.com/api/auth/ok", redirectErr.To)
 	})
 
 	t.Run("no more than ten redirects", func(t *testing.T) {
@@ -790,7 +807,10 @@ func TestCheckRedirect(t *testing.T) {
 		require.NoError(t, check(request("http://kuma.example.com/hop"), via))
 
 		via = append(via, request("http://kuma.example.com/hop"))
-		require.ErrorContains(t, check(request("http://kuma.example.com/hop"), via), "stopped after 10 redirects")
+
+		err = check(request("http://kuma.example.com/hop"), via)
+		require.ErrorContains(t, err, "stopped after 10 redirects")
+		require.NotErrorIs(t, err, kuma.ErrRedirectRefused)
 	})
 }
 
@@ -973,6 +993,17 @@ func TestProbeStatus(t *testing.T) {
 				require.ErrorContains(t, err, "Content-Type "+strconv.Quote(tc.contentType))
 				require.ErrorContains(t, err, server.URL+"/api/auth/ok")
 				require.ErrorContains(t, err, "WithHeaders")
+				require.ErrorIs(t, err, kuma.ErrAuthSchemeProbe)
+
+				var probeErr *kuma.ProbeError
+
+				require.ErrorAs(t, err, &probeErr)
+				require.Equal(t, kuma.ProbeError{
+					URL:         server.URL + "/api/auth/ok",
+					FinalURL:    server.URL + "/api/auth/ok",
+					StatusCode:  tc.status,
+					ContentType: tc.contentType,
+				}, *probeErr)
 				require.Nil(t, client)
 
 				return
@@ -1014,7 +1045,177 @@ func TestProbeRedirectedWithinTheOrigin(t *testing.T) {
 	)
 	require.ErrorContains(t, err, "was redirected to "+server.URL+"/oauth2/sign_in")
 	require.NotErrorIs(t, err, kuma.ErrAPIKeyUnsupported)
+	require.ErrorIs(t, err, kuma.ErrAuthSchemeProbe)
+	require.NotErrorIs(t, err, kuma.ErrRedirectRefused)
+
+	var probeErr *kuma.ProbeError
+
+	require.ErrorAs(t, err, &probeErr)
+	require.Equal(t, kuma.ProbeError{
+		URL:         server.URL + "/api/auth/ok",
+		FinalURL:    server.URL + "/oauth2/sign_in",
+		Redirected:  true,
+		StatusCode:  http.StatusOK,
+		ContentType: "text/html",
+	}, *probeErr)
 	require.Nil(t, client)
+}
+
+// TestProbeRedirectedBack covers a probe that a proxy in front of the server
+// redirects away and back, such as to set a cookie: the answer is read like
+// one without a redirect, and Redirected is not set.
+func TestProbeRedirectedBack(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusForbidden} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			fake := &fakeAckServer{messages: make(chan []byte, 32)}
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/auth/ok":
+					_, err := r.Cookie("checked")
+					if err != nil {
+						http.Redirect(w, r, "/check", http.StatusFound)
+
+						return
+					}
+
+					w.Header().Set("Content-Type", "text/html")
+					w.WriteHeader(status)
+
+				case "/check":
+					http.SetCookie(w, &http.Cookie{Name: "checked", Value: "1", Path: "/"})
+					http.Redirect(w, r, "/api/auth/ok", http.StatusFound)
+
+				default:
+					fake.ServeHTTP(w, r)
+				}
+			}))
+
+			t.Cleanup(func() {
+				server.CloseClientConnections()
+				server.Close()
+			})
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			client, err := kuma.New(ctx, server.URL, "admin", "admin1", kuma.WithConnectTimeout(5*time.Second))
+
+			if status == http.StatusOK {
+				require.NoError(t, err)
+
+				t.Cleanup(func() { _ = client.Disconnect() })
+
+				require.Equal(t, kuma.AuthSchemeSocket, client.AuthScheme())
+
+				return
+			}
+
+			require.Nil(t, client)
+
+			var probeErr *kuma.ProbeError
+
+			require.ErrorAs(t, err, &probeErr)
+			require.Equal(t, kuma.ProbeError{
+				URL:         server.URL + "/api/auth/ok",
+				FinalURL:    server.URL + "/api/auth/ok",
+				StatusCode:  status,
+				ContentType: "text/html",
+			}, *probeErr)
+		})
+	}
+}
+
+// TestProbeRedirectNotFollowed covers the redirects of the probe that net/http
+// gives up on: they are answers no Uptime Kuma gives, not network failures.
+func TestProbeRedirectNotFollowed(t *testing.T) {
+	tests := []struct {
+		name      string
+		location  string
+		wantPath  string
+		wantCause string
+	}{
+		{
+			name:      "loop",
+			location:  "/login",
+			wantPath:  "/login",
+			wantCause: "stopped after 10 redirects",
+		},
+		{
+			name:      "loop on the probe itself",
+			location:  "/api/auth/ok",
+			wantPath:  "/api/auth/ok",
+			wantCause: "stopped after 10 redirects",
+		},
+		{
+			name:      "invalid Location",
+			location:  "http://[invalid",
+			wantPath:  "/api/auth/ok",
+			wantCause: "failed to parse Location header",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				w.Header().Set("Location", tc.location)
+				w.WriteHeader(http.StatusFound)
+			}))
+
+			t.Cleanup(server.Close)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			client, err := kuma.New(ctx, server.URL, "", "", kuma.WithConnectTimeout(2*time.Second))
+			require.Nil(t, client)
+			require.ErrorIs(t, err, kuma.ErrAuthSchemeProbe)
+			require.NotErrorIs(t, err, kuma.ErrRedirectRefused)
+			require.ErrorContains(t, err, tc.wantCause)
+			require.ErrorContains(t, err, "WithHeaders")
+
+			var probeErr *kuma.ProbeError
+
+			require.ErrorAs(t, err, &probeErr)
+			require.Equal(t, server.URL+"/api/auth/ok", probeErr.URL)
+			require.Equal(t, server.URL+tc.wantPath, probeErr.FinalURL)
+			require.Equal(t, tc.wantPath != "/api/auth/ok", probeErr.Redirected)
+			require.Equal(t, http.StatusFound, probeErr.StatusCode)
+			require.Equal(t, "text/html", probeErr.ContentType)
+			require.ErrorContains(t, probeErr.Err, tc.wantCause)
+
+			var urlErr *neturl.Error
+
+			require.ErrorAs(t, err, &urlErr)
+		})
+	}
+}
+
+// TestProbeWithoutAnswer covers that a probe that gets no answer is not a
+// ProbeError, not even after a redirect that did get one.
+func TestProbeWithoutAnswer(t *testing.T) {
+	for _, dropped := range []string{"/api/auth/ok", "/login"} {
+		t.Run(dropped, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == dropped {
+					panic(http.ErrAbortHandler)
+				}
+
+				http.Redirect(w, r, "/login", http.StatusFound)
+			}))
+
+			t.Cleanup(server.Close)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			client, err := kuma.New(ctx, server.URL, "", "", kuma.WithConnectTimeout(2*time.Second))
+			require.Nil(t, client)
+			require.ErrorContains(t, err, "detect auth scheme")
+			require.NotErrorIs(t, err, kuma.ErrAuthSchemeProbe)
+		})
+	}
 }
 
 // TestProbeErrorHidesPassword covers a base URL with userinfo, for HTTP basic
@@ -1037,5 +1238,11 @@ func TestProbeErrorHidesPassword(t *testing.T) {
 	require.ErrorContains(t, err, "status 502")
 	require.ErrorContains(t, err, "admin:xxxxx@")
 	require.NotContains(t, err.Error(), "s3cret")
+
+	var probeErr *kuma.ProbeError
+
+	require.ErrorAs(t, err, &probeErr)
+	require.Contains(t, probeErr.URL, "admin:xxxxx@")
+	require.Contains(t, probeErr.FinalURL, "admin:xxxxx@")
 	require.Nil(t, client)
 }
