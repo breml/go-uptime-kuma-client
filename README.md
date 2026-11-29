@@ -129,7 +129,8 @@ client, err = kuma.New(ctx, url, "username", "password",
  kuma.WithCertificateFingerprint("AB:CD:..."))
 ```
 
-Both apply to the HTTP requests and the WebSocket connection.
+Both apply to the HTTP requests and the WebSocket connection. A fingerprint
+needs an `https` or `wss` base URL; `New` rejects it next to any other.
 
 ## Authentication
 
@@ -253,8 +254,10 @@ show up in an error.
 - `ErrInvalidRequestConfig` (`*RequestConfigError`): `New` rejected the
   headers, the User-Agent or the API key, `WithAPIKey` next to other
   credentials or `WithAutosetup`, an invalid base URL
-  (`RequestConfigBaseURL`), or userinfo in the base URL next to a key or an
-  `Authorization` header (`RequestConfigUserinfo`). Trying again does not help.
+  (`RequestConfigBaseURL`), userinfo in the base URL next to a key or an
+  `Authorization` header (`RequestConfigUserinfo`), or a certificate
+  fingerprint that is malformed or used without an `https` or `wss` base URL
+  (`RequestConfigCertificateFingerprint`). Trying again does not help.
   `Option` and `Header` name what to change.
 - `ErrRedirectRefused` (`*RedirectError`): a redirect leaves the base URL's
   origin. `HTTPSUpgrade` is set for `http` to `https` on the same host.

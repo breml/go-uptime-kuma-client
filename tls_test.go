@@ -7,8 +7,11 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -176,6 +179,91 @@ func TestNewTLS(t *testing.T) {
 		require.NoError(t, c.Resync(ctx))
 		require.Greater(t, fake.handshakeCount(), before)
 	})
+}
+
+// TestFingerprintNeedsTLS covers that a pinned fingerprint keeps New from
+// sending anything to a server without TLS, and that wss counts as TLS.
+func TestFingerprintNeedsTLS(t *testing.T) {
+	var requests atomic.Int64
+
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests.Add(1)
+	}))
+	t.Cleanup(server.Close)
+
+	pin := kuma.WithCertificateFingerprint(strings.Repeat("00", sha256.Size))
+
+	for _, scheme := range []string{"http", "ws"} {
+		_, err := kuma.New(t.Context(), scheme+strings.TrimPrefix(server.URL, "http"), "user", "password", pin)
+
+		var configErr *kuma.RequestConfigError
+
+		require.ErrorAs(t, err, &configErr, scheme)
+		require.Equal(t, kuma.RequestConfigCertificateFingerprint, configErr.Option, scheme)
+	}
+
+	require.Zero(t, requests.Load(), "nothing is sent without TLS")
+
+	_, tlsServer := newTLSAuthFake(t)
+	sum := sha256.Sum256(tlsServer.Certificate().Raw)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	c, err := kuma.New(ctx, "wss"+strings.TrimPrefix(tlsServer.URL, "https"), "user", "password",
+		kuma.WithCertificateFingerprint(hex.EncodeToString(sum[:])))
+	require.NoError(t, err)
+	require.NoError(t, c.Disconnect())
+}
+
+// TestTLSDialerOfDefaultTransport covers that a TLS dialer the application set
+// on http.DefaultTransport does not bypass the TLS options. It replaces the
+// global, so neither it nor its subtests run in parallel.
+//
+//nolint:paralleltest,reassign // see above.
+func TestTLSDialerOfDefaultTransport(t *testing.T) {
+	_, server := newTLSAuthFake(t)
+
+	original, ok := http.DefaultTransport.(*http.Transport)
+	require.True(t, ok)
+
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	insecure := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}
+
+	dialers := map[string]func(transport *http.Transport){
+		"DialTLSContext": func(transport *http.Transport) {
+			transport.DialTLSContext = (&tls.Dialer{Config: insecure}).DialContext
+		},
+		"DialTLS": func(transport *http.Transport) {
+			//nolint:staticcheck // Deprecated, but still used by the transport if set.
+			transport.DialTLS = func(network string, addr string) (net.Conn, error) {
+				return (&tls.Dialer{Config: insecure}).DialContext(t.Context(), network, addr)
+			}
+		},
+	}
+
+	for name, setDialer := range dialers {
+		t.Run(name, func(t *testing.T) {
+			transport := original.Clone()
+			setDialer(transport)
+
+			http.DefaultTransport = transport
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			_, err := kuma.New(ctx, server.URL, "user", "password",
+				kuma.WithCertificateFingerprint(strings.Repeat("00", sha256.Size)))
+			require.ErrorIs(t, err, kuma.ErrCertificateFingerprintMismatch)
+
+			var verifyErr *tls.CertificateVerificationError
+
+			_, err = kuma.New(ctx, server.URL, "user", "password",
+				kuma.WithTLSConfig(&tls.Config{RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS12}))
+			require.ErrorAs(t, err, &verifyErr)
+		})
+	}
 }
 
 // TestWebSocketOverTLS covers the WebSocket upgrade, which does not go through

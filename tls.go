@@ -21,7 +21,8 @@ var ErrCertificateFingerprintMismatch = errors.New("server certificate does not 
 // makes: the HTTP requests (login, autosetup, long-polling) and the WebSocket
 // handshake. Use it to trust a private CA (RootCAs) or to present a client
 // certificate. The config is cloned, so later changes by the caller have no
-// effect. A later WithTLSConfig replaces an earlier one;
+// effect. The HTTP requests go through a clone of http.DefaultTransport without
+// its DialTLSContext and DialTLS, which would ignore the config. A later WithTLSConfig replaces an earlier one;
 // WithCertificateFingerprint is independent of it and combines with it in
 // either order.
 func WithTLSConfig(cfg *tls.Config) Option {
@@ -40,6 +41,10 @@ func WithTLSConfig(cfg *tls.Config) Option {
 // requests and the WebSocket, is refused unless the server presents exactly
 // that certificate, see ErrCertificateFingerprintMismatch. It combines with
 // WithTLSConfig in either order.
+//
+// New rejects, with a RequestConfigError, a fingerprint that is malformed, and
+// one next to a base URL that is not https or wss, where there is no
+// certificate to check. An empty fingerprint pins nothing.
 func WithCertificateFingerprint(fingerprint string) Option {
 	return func(c *Client) {
 		c.certFingerprint = fingerprint
@@ -49,7 +54,10 @@ func WithCertificateFingerprint(fingerprint string) Option {
 // buildTLSConfig returns the TLS configuration WithTLSConfig and
 // WithCertificateFingerprint ask for, or nil for the default verification.
 // It runs after all options are applied, so their order does not matter.
-func (c *Client) buildTLSConfig() (*tls.Config, error) {
+//
+// A fingerprint is rejected unless httpBase, the server's HTTP base URL, is
+// https: nothing would check it, and the login would go out unencrypted.
+func (c *Client) buildTLSConfig(httpBase *url.URL) (*tls.Config, error) {
 	if c.certFingerprint == "" {
 		return c.tlsConfig, nil
 	}
@@ -57,6 +65,14 @@ func (c *Client) buildTLSConfig() (*tls.Config, error) {
 	want, err := parseFingerprint(c.certFingerprint)
 	if err != nil {
 		return nil, err
+	}
+
+	if httpBase.Scheme != "https" {
+		return nil, &RequestConfigError{
+			Option: RequestConfigCertificateFingerprint,
+			message: "certificate fingerprint: WithCertificateFingerprint needs an https or wss base url, " +
+				"there is no certificate to check without TLS",
+		}
 	}
 
 	cfg := c.tlsConfig.Clone()
@@ -98,7 +114,7 @@ func parseFingerprint(fingerprint string) ([]byte, error) {
 	if algorithm, rest, found := strings.Cut(value, "="); found {
 		name, label, _ := strings.Cut(strings.ToLower(strings.TrimSpace(algorithm)), " ")
 		if name != "sha256" || label != "fingerprint" {
-			return nil, errBadFingerprint
+			return nil, badFingerprintError()
 		}
 
 		value = rest
@@ -110,29 +126,35 @@ func parseFingerprint(fingerprint string) ([]byte, error) {
 	if groups := strings.Split(value, ":"); len(groups) > 1 {
 		for _, group := range groups {
 			if len(group) != 2 {
-				return nil, errBadFingerprint
+				return nil, badFingerprintError()
 			}
 		}
 	}
 
 	want, err := hex.DecodeString(strings.ReplaceAll(value, ":", ""))
 	if err != nil || len(want) != sha256.Size {
-		return nil, errBadFingerprint
+		return nil, badFingerprintError()
 	}
 
 	return want, nil
 }
 
-var errBadFingerprint = fmt.Errorf(
-	"certificate fingerprint: want the SHA-256 as %d hex bytes, optionally separated by ':'",
-	sha256.Size,
-)
+// badFingerprintError reports a fingerprint parseFingerprint cannot read.
+func badFingerprintError() error {
+	return &RequestConfigError{
+		Option: RequestConfigCertificateFingerprint,
+		message: fmt.Sprintf(
+			"certificate fingerprint: want the SHA-256 as %d hex bytes, optionally separated by ':'",
+			sha256.Size,
+		),
+	}
+}
 
 // newHTTPClient builds the http.Client the probe, the login and the long
 // polling share: the cookie jar, the configured headers and, for the TLS
 // configuration the options ask for, a clone of the default transport.
 func (c *Client) newHTTPClient(jar http.CookieJar, httpBase *url.URL) (*http.Client, error) {
-	tlsConfig, err := c.buildTLSConfig()
+	tlsConfig, err := c.buildTLSConfig(httpBase)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +171,12 @@ func (c *Client) newHTTPClient(jar http.CookieJar, httpBase *url.URL) (*http.Cli
 
 		transport = transport.Clone()
 		transport.TLSClientConfig = tlsConfig.Clone()
+
+		// With a TLS dialer of its own, the transport ignores TLSClientConfig,
+		// and the pinned fingerprint with it.
+		transport.DialTLSContext = nil
+		transport.DialTLS = nil //nolint:staticcheck // Deprecated, but still used by the transport if set.
+
 		base = transport
 	}
 

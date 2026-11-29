@@ -51,6 +51,7 @@ func TestParseFingerprint(t *testing.T) {
 	for name, input := range invalid {
 		t.Run("invalid "+name, func(t *testing.T) {
 			_, err := kuma.ParseFingerprint(input)
+			require.ErrorIs(t, err, kuma.ErrInvalidRequestConfig)
 			require.ErrorContains(t, err, "certificate fingerprint")
 		})
 	}

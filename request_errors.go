@@ -28,6 +28,10 @@ const (
 	// RequestConfigAPIKey stands for WithAPIKey.
 	RequestConfigAPIKey RequestConfigOption = "WithAPIKey"
 
+	// RequestConfigCertificateFingerprint stands for
+	// WithCertificateFingerprint.
+	RequestConfigCertificateFingerprint RequestConfigOption = "WithCertificateFingerprint"
+
 	// RequestConfigBaseURL stands for the base URL given to New, which is
 	// invalid.
 	RequestConfigBaseURL RequestConfigOption = "base URL"
@@ -40,8 +44,9 @@ const (
 // RequestConfigError is returned by New when it rejects the headers, the
 // User-Agent or the API key it is configured with, WithAPIKey next to another
 // credential or WithAutosetup, a base URL that does not parse, has no host or
-// whose scheme is not http, https, ws or wss, or a base URL with userinfo next
-// to an API key or an Authorization header. New rejects them before it sends
+// whose scheme is not http, https, ws or wss, a base URL with userinfo next
+// to an API key or an Authorization header, or a certificate fingerprint that
+// is malformed or next to a base URL that is not https or wss. New rejects them before it sends
 // any request, and another attempt with the same configuration fails the same
 // way.
 //
@@ -52,8 +57,10 @@ const (
 type RequestConfigError struct {
 	// Option is what has to change. For an Authorization header next to
 	// WithAPIKey that is RequestConfigHeaders, for userinfo next to either of
-	// them RequestConfigUserinfo, and for WithAPIKey next to another credential
-	// or WithAutosetup RequestConfigAPIKey.
+	// them RequestConfigUserinfo, for WithAPIKey next to another credential or
+	// WithAutosetup RequestConfigAPIKey, and for a certificate fingerprint next
+	// to a base URL that is not https or wss
+	// RequestConfigCertificateFingerprint.
 	Option RequestConfigOption
 
 	// Header is the name of the rejected header for RequestConfigHeaders and
