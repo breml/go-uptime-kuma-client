@@ -94,12 +94,16 @@ type droppingPollingServer struct {
 	// which are answered at once.
 	holdPongs atomic.Bool
 	heldPongs atomic.Int64
+	// abortHeldPong closes the connection the first held pong arrived on at
+	// the release instead of answering it.
+	abortHeldPong atomic.Bool
 	// canceledHolds counts the held requests the client gave up.
 	canceledHolds atomic.Int64
 	// abortFirstPong closes the connection the first pong arrives on instead
 	// of answering it.
 	abortFirstPong atomic.Bool
-	// pongs counts the pongs received, whatever becomes of them.
+	// pongs counts the pongs received before the drop, whatever becomes of
+	// them.
 	pongs atomic.Int64
 	// stopPings ends an idle poll with a noop instead of a ping.
 	stopPings atomic.Bool
@@ -208,12 +212,14 @@ func (s *droppingPollingServer) servePost(w http.ResponseWriter, r *http.Request
 		panic(http.ErrAbortHandler)
 	}
 
+	abortOnRelease := false
+
 	switch {
 	case s.holdCommands.Load() && carriesEvent(body):
 		s.heldCommands.Add(1)
 
 	case s.holdPongs.Load() && isPong:
-		s.heldPongs.Add(1)
+		abortOnRelease = s.heldPongs.Add(1) == 1 && s.abortHeldPong.Load()
 
 	default:
 		r.Body = io.NopCloser(bytes.NewReader(body))
@@ -224,6 +230,10 @@ func (s *droppingPollingServer) servePost(w http.ResponseWriter, r *http.Request
 
 	select {
 	case <-s.released:
+		if abortOnRelease {
+			panic(http.ErrAbortHandler)
+		}
+
 	case <-r.Context().Done():
 		s.canceledHolds.Add(1)
 	}
@@ -582,42 +592,54 @@ func TestPongsContinue(t *testing.T) {
 
 // TestPongsHeld covers a server that keeps pinging without answering the
 // request of a pong: the pongs must not pile up, and the one still owed has to
-// be sent once the request ends.
+// be sent once the request ends, whether it was answered or failed.
 func TestPongsHeld(t *testing.T) {
 	const pings = 5
 
-	server := newDroppingPollingServer(dropSilent)
-	// Long enough for the connection to outlive the pings, which the test
-	// stops.
-	server.pingTimeout = 5000
-	server.holdPongs.Store(true)
+	tests := map[string]struct {
+		abortHeldPong bool
+	}{
+		"held pong answered": {},
+		"held pong aborted":  {abortHeldPong: true},
+	}
 
-	newDropClient(t, server)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			server := newDroppingPollingServer(dropSilent)
+			// Long enough for the connection to outlive the pings, which the test
+			// stops.
+			server.pingTimeout = 5000
+			server.holdPongs.Store(true)
+			server.abortHeldPong.Store(test.abortHeldPong)
 
-	require.Eventually(t, func() bool {
-		return server.heldPongs.Load() > 0
-	}, time.Second, 10*time.Millisecond, "a pong must have been on the wire")
+			newDropClient(t, server)
 
-	sent := server.pings.Load()
+			require.Eventually(t, func() bool {
+				return server.heldPongs.Load() > 0
+			}, time.Second, 10*time.Millisecond, "a pong must have been on the wire")
 
-	require.Eventually(t, func() bool {
-		return server.pings.Load() >= sent+pings
-	}, 5*time.Second, 10*time.Millisecond, "the server must keep pinging while a pong is held")
+			sent := server.pings.Load()
 
-	server.stopPings.Store(true)
-	time.Sleep(4 * dropSilentPingInterval * time.Millisecond)
+			require.Eventually(t, func() bool {
+				return server.pings.Load() >= sent+pings
+			}, 5*time.Second, 10*time.Millisecond, "the server must keep pinging while a pong is held")
 
-	require.EqualValues(t, 1, server.heldPongs.Load(), "only one pong may be in flight")
+			server.stopPings.Store(true)
+			time.Sleep(4 * dropSilentPingInterval * time.Millisecond)
 
-	server.release()
+			require.EqualValues(t, 1, server.heldPongs.Load(), "only one pong may be in flight")
 
-	require.Eventually(t, func() bool {
-		return server.heldPongs.Load() == 2
-	}, time.Second, 10*time.Millisecond, "the owed pong must be sent")
+			server.release()
 
-	time.Sleep(4 * dropSilentPingInterval * time.Millisecond)
+			require.Eventually(t, func() bool {
+				return server.heldPongs.Load() == 2
+			}, time.Second, 10*time.Millisecond, "the owed pong must be sent")
 
-	require.EqualValues(t, 2, server.heldPongs.Load(), "the owed pongs must be sent as one")
+			time.Sleep(4 * dropSilentPingInterval * time.Millisecond)
+
+			require.EqualValues(t, 2, server.heldPongs.Load(), "the owed pongs must be sent as one")
+		})
+	}
 }
 
 // startCommand sends command on client and returns where its error arrives.
