@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	engineio "github.com/maldikhan/go.socket.io/engine.io/v4/client"
@@ -72,7 +73,8 @@ func httpBaseURL(baseURL string) (*url.URL, error) {
 // requests through the round tripper of httpClient, see headerRoundTripper,
 // and the WebSocket handshake through cookieWebSocket. Both transports accept
 // payloads of up to 32 MiB, see maxPollingPayloadSize, and the engine.io
-// client does not reconnect on its own.
+// client does not reconnect on its own. Over long polling, a pong is sent
+// without waiting for its answer, see asyncPongTransport.
 //
 // onClose is called when the connection drops for good: the server closed it,
 // answered that it no longer holds the session, or stopped sending heartbeats.
@@ -118,7 +120,10 @@ func newSocketIOClient(
 	engineClient, err := engineio.NewClient(
 		engineio.WithURL(parsed),
 		engineio.WithLogger(logger),
-		engineio.WithSupportedTransports([]engineio.Transport{wsTransport, pollingTransport}),
+		engineio.WithSupportedTransports([]engineio.Transport{
+			wsTransport,
+			&asyncPongTransport{enginePollingTransport: pollingTransport, logger: logger},
+		}),
 		// A connection the library re-established on its own would come up
 		// without a login on a 2.x server and behind the back of the state
 		// cache. Connecting again is Resync's job, see reconnectLocked.
@@ -139,6 +144,93 @@ func newSocketIOClient(
 	}
 
 	return client, nil
+}
+
+// pongPacket is the engine.io packet a ping is answered with.
+const pongPacket = "3"
+
+// enginePollingTransport names the library's long-polling transport so that it
+// can be embedded: under its own name, Transport, the embedded field would hide
+// its method of the same name.
+type enginePollingTransport = enginepolling.Transport
+
+// asyncPongTransport is the socket.io library's long-polling transport, except
+// that it sends a pong on a goroutine of its own.
+//
+// The engine.io client answers a ping on the goroutine that also watches the
+// heartbeat, and over long polling the answer is an HTTP request without a
+// deadline. A server that goes silent before it answers that request would
+// keep the missed heartbeat from being noticed, and the connection from being
+// reported lost. The request ends with the connection's context, which
+// connectionLost and teardown cancel.
+//
+// Only one pong is in flight at a time, so a server that keeps pinging without
+// answering cannot pile up goroutines and requests. The pings that arrive
+// meanwhile are answered by one more pong once that request has ended; until
+// then, none is sent. They cannot be ignored, because the server may have taken
+// the pong in flight and pinged again before its answer arrived here.
+type asyncPongTransport struct {
+	*enginePollingTransport
+
+	logger socketio.Logger
+
+	mu sync.Mutex
+	// sending is whether a pong is in flight, owed whether another one has to
+	// follow it. Both are guarded by mu.
+	sending bool
+	owed    bool
+}
+
+// SendMessage sends message, and does not wait for it to be sent if it is a
+// pong. A pong whose request fails is only logged, which is all the engine.io
+// client does about it too. The library does not check the status of the
+// response, so a pong the server rejects counts as sent.
+func (t *asyncPongTransport) SendMessage(message []byte) error {
+	if string(message) != pongPacket {
+		//nolint:wrapcheck // a transport passes its errors on as they are.
+		return t.enginePollingTransport.SendMessage(message)
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.sending {
+		t.owed = true
+
+		return nil
+	}
+
+	t.sending = true
+
+	go t.sendPongs()
+
+	return nil
+}
+
+// sendPongs sends a pong, and another one for as long as one is owed.
+func (t *asyncPongTransport) sendPongs() {
+	for {
+		err := t.enginePollingTransport.SendMessage([]byte(pongPacket))
+		if err != nil {
+			t.logger.Errorf("send pong: %s", err)
+		}
+
+		if !t.nextPong() {
+			return
+		}
+	}
+}
+
+// nextPong reports whether a pong is owed, and takes it. If none is, no pong is
+// in flight anymore.
+func (t *asyncPongTransport) nextPong() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	t.sending = t.owed
+	t.owed = false
+
+	return t.sending
 }
 
 // cookieWebSocket is the socket.io library's WebSocket implementation with two
