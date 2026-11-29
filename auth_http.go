@@ -229,7 +229,9 @@ type twoFactorEnableResponse struct {
 // Anything else - an access proxy refusing the request with a 401 or 403, a
 // redirect not followed, a 5xx - says nothing about the server behind it and
 // is reported as an error rather than guessed. Every answer reported as an
-// error is a ProbeError.
+// error is a ProbeError, a redirect net/http fails to follow included (a loop,
+// an invalid Location), except for one that leaves the server's origin, which
+// is a RedirectError.
 //
 // The second result is the evidence the scheme was settled on, for an error
 // that depends on it, see ErrAPIKeyUnsupported.
@@ -244,9 +246,20 @@ func (a *betterAuthClient) detectAuthScheme(ctx context.Context) (AuthScheme, st
 		return AuthSchemeAuto, "", fmt.Errorf("connect to server: detect auth scheme: %w", err)
 	}
 
-	resp, err := a.http.Do(req)
+	recorder := &answerRecorder{base: a.http.Transport}
+	client := *a.http
+	client.Transport = recorder
+
+	resp, err := client.Do(req)
 	if err != nil {
-		return AuthSchemeAuto, "", fmt.Errorf("connect to server: detect auth scheme: %w", err)
+		if recorder.answer == nil || errors.Is(err, ErrRedirectRefused) {
+			return AuthSchemeAuto, "", fmt.Errorf("connect to server: detect auth scheme: %w", err)
+		}
+
+		probeErr := newProbeError(req.URL, recorder.answerURL, recorder.answer)
+		probeErr.Err = err
+
+		return AuthSchemeAuto, "", fmt.Errorf("connect to server: %w", probeErr)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
@@ -258,14 +271,7 @@ func (a *betterAuthClient) detectAuthScheme(ctx context.Context) (AuthScheme, st
 	shownURL := req.URL.Redacted()
 	contentType := resp.Header.Get("Content-Type")
 
-	probeErr := &ProbeError{
-		URL:         shownURL,
-		FinalURL:    resp.Request.URL.Redacted(),
-		Redirected:  resp.Request.URL.String() != req.URL.String(),
-		StatusCode:  resp.StatusCode,
-		ContentType: contentType,
-	}
-
+	probeErr := newProbeError(req.URL, resp.Request.URL, resp)
 	if probeErr.Redirected {
 		return AuthSchemeAuto, "", fmt.Errorf("connect to server: %w", probeErr)
 	}
@@ -288,6 +294,41 @@ func (a *betterAuthClient) detectAuthScheme(ctx context.Context) (AuthScheme, st
 	default:
 		return AuthSchemeAuto, "", fmt.Errorf("connect to server: %w", probeErr)
 	}
+}
+
+// newProbeError describes the answer final gave to the probe of probe.
+func newProbeError(probe *url.URL, final *url.URL, answer *http.Response) *ProbeError {
+	return &ProbeError{
+		URL:         probe.Redacted(),
+		FinalURL:    final.Redacted(),
+		Redirected:  final.String() != probe.String(),
+		StatusCode:  answer.StatusCode,
+		ContentType: answer.Header.Get("Content-Type"),
+	}
+}
+
+// answerRecorder keeps the answer to the last request sent through it, or nil
+// if that request got none. An http.Client that fails with an answer recorded
+// failed to follow the redirect in it, and does not always return that answer
+// itself. It serves one request and its redirects, and not concurrent ones.
+type answerRecorder struct {
+	base      http.RoundTripper
+	answer    *http.Response
+	answerURL *url.URL
+}
+
+// RoundTrip sends req and records its answer.
+func (r *answerRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.answer, r.answerURL = nil, req.URL
+
+	resp, err := r.base.RoundTrip(req)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // a transport passes its errors on as they are.
+	}
+
+	r.answer = resp
+
+	return resp, nil
 }
 
 // isJSON reports whether a Content-Type names a JSON media type.

@@ -225,15 +225,16 @@ the base URL.
 
 - `ErrInvalidRequestConfig` (`*RequestConfigError`): `New` rejected the
   headers, the User-Agent or the API key, `WithAPIKey` next to other
-  credentials or `WithAutosetup`, or userinfo in the base URL next to a key or
-  an `Authorization` header. Trying again does not help. `Option` and `Header`
-  name what to change.
+  credentials or `WithAutosetup`, an invalid base URL, or userinfo in the base
+  URL next to a key or an `Authorization` header. Trying again does not help.
+  `Option` and `Header` name what to change.
 - `ErrRedirectRefused` (`*RedirectError`): a redirect leaves the base URL's
   origin. `HTTPSUpgrade` is set for `http` to `https` on the same host.
 - `ErrAuthSchemeProbe` (`*ProbeError`): the request that tells 2.x and 3.x
   apart got an answer neither gives, such as an access proxy's 403 or a
-  redirect within the origin. It carries the status, the content type and the
-  final URL.
+  redirect within the origin, a redirect loop included. It carries the status,
+  the content type and the final URL, and in `Err` why a redirect could not be
+  followed.
 
 ### Uptime Kuma 2.x and 3.x
 

@@ -132,6 +132,69 @@ func TestRequestConfigError(t *testing.T) {
 	}
 }
 
+// TestInvalidBaseURL covers that a base URL New rejects is a
+// RequestConfigError, and that its message shows no part of a password, also
+// where the URL does not parse or has its password outside of the userinfo.
+func TestInvalidBaseURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		baseURL string
+		want    string
+	}{
+		{
+			name:    "unsupported scheme",
+			baseURL: "ftp://kuma.invalid",
+			want:    `base url "ftp://kuma.invalid": unsupported scheme "ftp"`,
+		},
+		{
+			name:    "unsupported scheme with a password",
+			baseURL: "ftp://admin:s3cret@kuma.invalid",
+			want:    `base url "xxxxx@kuma.invalid": unsupported scheme "ftp"`,
+		},
+		{
+			name:    "missing scheme with a password",
+			baseURL: "admin:s3cret@kuma.invalid",
+			want:    `base url "xxxxx@kuma.invalid": unsupported scheme "admin"`,
+		},
+		{
+			name:    "password with an at sign",
+			baseURL: "ftp://admin:s3cret@s3cret@kuma.invalid",
+			want:    `"xxxxx@kuma.invalid"`,
+		},
+		{
+			name:    "invalid port",
+			baseURL: "http://kuma.invalid:port",
+			want:    `parse base url: parse "http://kuma.invalid:port": invalid port ":port" after host`,
+		},
+		{
+			name:    "invalid port with a password",
+			baseURL: "http://admin:s3cret@kuma.invalid:port",
+			want:    `parse base url: "xxxxx@kuma.invalid:port" is not a valid URL`,
+		},
+		{
+			name:    "password with a slash",
+			baseURL: "http://admin:s3cret/s3cret@kuma.invalid",
+			want:    `parse base url: "xxxxx@kuma.invalid" is not a valid URL`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			newClient, err := kuma.New(t.Context(), tc.baseURL, "", "")
+			require.Nil(t, newClient)
+			require.ErrorIs(t, err, kuma.ErrInvalidRequestConfig)
+			require.ErrorContains(t, err, tc.want)
+			require.NotContains(t, err.Error(), "s3cret")
+
+			var configErr *kuma.RequestConfigError
+
+			require.ErrorAs(t, err, &configErr)
+			require.Equal(t, kuma.RequestConfigBaseURL, configErr.Option)
+			require.Empty(t, configErr.Header)
+		})
+	}
+}
+
 // TestAPIKeySentinelsAreNotRequestConfigErrors covers the errors that are the
 // server's answer to an API key, two of which share the "api key: " prefix
 // with a rejected configuration.

@@ -1061,6 +1061,98 @@ func TestProbeRedirectedWithinTheOrigin(t *testing.T) {
 	require.Nil(t, client)
 }
 
+// TestProbeRedirectNotFollowed covers the redirects of the probe that net/http
+// gives up on: they are answers no Uptime Kuma gives, not network failures.
+func TestProbeRedirectNotFollowed(t *testing.T) {
+	tests := []struct {
+		name      string
+		location  string
+		wantPath  string
+		wantCause string
+	}{
+		{
+			name:      "loop",
+			location:  "/login",
+			wantPath:  "/login",
+			wantCause: "stopped after 10 redirects",
+		},
+		{
+			name:      "loop on the probe itself",
+			location:  "/api/auth/ok",
+			wantPath:  "/api/auth/ok",
+			wantCause: "stopped after 10 redirects",
+		},
+		{
+			name:      "invalid Location",
+			location:  "http://[invalid",
+			wantPath:  "/api/auth/ok",
+			wantCause: "failed to parse Location header",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				w.Header().Set("Location", tc.location)
+				w.WriteHeader(http.StatusFound)
+			}))
+
+			t.Cleanup(server.Close)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			client, err := kuma.New(ctx, server.URL, "", "", kuma.WithConnectTimeout(2*time.Second))
+			require.Nil(t, client)
+			require.ErrorIs(t, err, kuma.ErrAuthSchemeProbe)
+			require.NotErrorIs(t, err, kuma.ErrRedirectRefused)
+			require.ErrorContains(t, err, tc.wantCause)
+			require.ErrorContains(t, err, "WithHeaders")
+
+			var probeErr *kuma.ProbeError
+
+			require.ErrorAs(t, err, &probeErr)
+			require.Equal(t, server.URL+"/api/auth/ok", probeErr.URL)
+			require.Equal(t, server.URL+tc.wantPath, probeErr.FinalURL)
+			require.Equal(t, tc.wantPath != "/api/auth/ok", probeErr.Redirected)
+			require.Equal(t, http.StatusFound, probeErr.StatusCode)
+			require.Equal(t, "text/html", probeErr.ContentType)
+			require.ErrorContains(t, probeErr.Err, tc.wantCause)
+
+			var urlErr *neturl.Error
+
+			require.ErrorAs(t, err, &urlErr)
+		})
+	}
+}
+
+// TestProbeWithoutAnswer covers that a probe that gets no answer is not a
+// ProbeError, not even after a redirect that did get one.
+func TestProbeWithoutAnswer(t *testing.T) {
+	for _, dropped := range []string{"/api/auth/ok", "/login"} {
+		t.Run(dropped, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == dropped {
+					panic(http.ErrAbortHandler)
+				}
+
+				http.Redirect(w, r, "/login", http.StatusFound)
+			}))
+
+			t.Cleanup(server.Close)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			client, err := kuma.New(ctx, server.URL, "", "", kuma.WithConnectTimeout(2*time.Second))
+			require.Nil(t, client)
+			require.ErrorContains(t, err, "detect auth scheme")
+			require.NotErrorIs(t, err, kuma.ErrAuthSchemeProbe)
+		})
+	}
+}
+
 // TestProbeErrorHidesPassword covers a base URL with userinfo, for HTTP basic
 // auth to a reverse proxy: an error that names the probe's URL does not show
 // the password.

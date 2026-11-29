@@ -679,7 +679,7 @@ func setupDatabase(ctx context.Context, httpClient *http.Client, baseURL string)
 //
 // What goes wrong before the login has typed errors too, for errors.Is and
 // errors.As: ErrInvalidRequestConfig (RequestConfigError) for rejected
-// headers, User-Agent, API key or base URL userinfo, ErrRedirectRefused
+// headers, User-Agent, API key or base URL, ErrRedirectRefused
 // (RedirectError) for a redirect that leaves the base URL's origin, and
 // ErrAuthSchemeProbe (ProbeError) for an answer to the auth scheme probe that
 // no Uptime Kuma gives.

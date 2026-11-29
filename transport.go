@@ -34,11 +34,24 @@ const defaultPollingInterval = 10 * time.Second
 const maxPollingPayloadSize = websocket.DefaultMaxPayloadBytes
 
 // httpBaseURL returns baseURL with a ws or wss scheme rewritten to the http
-// scheme the server's HTTP endpoints are reached on, parsed.
+// scheme the server's HTTP endpoints are reached on, parsed. A URL it rejects
+// is a RequestConfigError that shows no password, see hideUserinfo.
 func httpBaseURL(baseURL string) (*url.URL, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse base url: %w", err)
+		message := fmt.Sprintf("parse base url: %s", err)
+
+		// The cause quotes parts of the URL too, such as the start of a
+		// password with a slash in it as an invalid port.
+		if strings.Contains(baseURL, "@") {
+			message = fmt.Sprintf(
+				"parse base url: %q is not a valid URL; special characters in its user name "+
+					"and password have to be percent-encoded",
+				hideUserinfo(baseURL),
+			)
+		}
+
+		return nil, &RequestConfigError{Option: RequestConfigBaseURL, message: message}
 	}
 
 	switch parsed.Scheme {
@@ -51,7 +64,10 @@ func httpBaseURL(baseURL string) (*url.URL, error) {
 	case "http", "https":
 
 	default:
-		return nil, fmt.Errorf("base url %q: unsupported scheme %q", baseURL, parsed.Scheme)
+		return nil, &RequestConfigError{
+			Option:  RequestConfigBaseURL,
+			message: fmt.Sprintf("base url %q: unsupported scheme %q", hideUserinfo(baseURL), parsed.Scheme),
+		}
 	}
 
 	parsed.Path = strings.TrimSuffix(parsed.Path, "/")
@@ -59,6 +75,18 @@ func httpBaseURL(baseURL string) (*url.URL, error) {
 	parsed.Fragment = ""
 
 	return parsed, nil
+}
+
+// hideUserinfo replaces everything up to the last @ in a rejected base URL.
+// url.URL.Redacted is no help there: it takes a URL that parses, and finds no
+// password in one such as "admin:password@host", whose scheme is missing.
+func hideUserinfo(baseURL string) string {
+	at := strings.LastIndex(baseURL, "@")
+	if at < 0 {
+		return baseURL
+	}
+
+	return "xxxxx" + baseURL[at:]
 }
 
 // newSocketIOClient builds the socket.io client for baseURL with transports
