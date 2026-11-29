@@ -677,7 +677,7 @@ func TestNewConnectTimeoutDoesNotLeakTheDial(t *testing.T) {
 
 	// The rest of the suite keeps clients of its own connected, so only the
 	// growth over this baseline is this test's.
-	before, _ := goroutinesIn(socketIOPackage)
+	before, _ := socketIOGoroutines()
 
 	_, err := kuma.New(
 		ctx,
@@ -694,7 +694,7 @@ func TestNewConnectTimeoutDoesNotLeakTheDial(t *testing.T) {
 	running, stack := before+1, ""
 
 	for range 100 {
-		running, stack = goroutinesIn(socketIOPackage)
+		running, stack = socketIOGoroutines()
 		if running <= before {
 			break
 		}
@@ -709,13 +709,13 @@ func TestNewConnectTimeoutDoesNotLeakTheDial(t *testing.T) {
 }
 
 // socketIOPackage appears in the stack of every goroutine the socket.io client
-// runs, which is what goroutinesIn counts to tell a wound-down connection from
+// runs, which is what socketIOGoroutines counts to tell a wound-down connection from
 // a leaked one.
 const socketIOPackage = "go.socket.io"
 
-// goroutinesIn counts the running goroutines whose stack mentions pkg and
-// returns the dump they were counted in.
-func goroutinesIn(pkg string) (count int, dump string) {
+// socketIOGoroutines counts the running goroutines whose stack mentions
+// socketIOPackage and returns the dump they were counted in.
+func socketIOGoroutines() (count int, dump string) {
 	buf := make([]byte, 1<<16)
 	for {
 		n := runtime.Stack(buf, true)
@@ -731,7 +731,7 @@ func goroutinesIn(pkg string) (count int, dump string) {
 	dump = string(buf)
 
 	for goroutine := range strings.SplitSeq(dump, "\n\n") {
-		if strings.Contains(goroutine, pkg) {
+		if strings.Contains(goroutine, socketIOPackage) {
 			count++
 		}
 	}

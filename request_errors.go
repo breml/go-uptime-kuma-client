@@ -28,6 +28,9 @@ const (
 	// RequestConfigAPIKey stands for WithAPIKey.
 	RequestConfigAPIKey RequestConfigOption = "WithAPIKey"
 
+	// RequestConfigTLSConfig stands for WithTLSConfig.
+	RequestConfigTLSConfig RequestConfigOption = "WithTLSConfig"
+
 	// RequestConfigCertificateFingerprint stands for
 	// WithCertificateFingerprint.
 	RequestConfigCertificateFingerprint RequestConfigOption = "WithCertificateFingerprint"
@@ -45,10 +48,11 @@ const (
 // User-Agent or the API key it is configured with, WithAPIKey next to another
 // credential or WithAutosetup, a base URL that does not parse, has no host or
 // whose scheme is not http, https, ws or wss, a base URL with userinfo next
-// to an API key or an Authorization header, or a certificate fingerprint that
-// is malformed or next to a base URL that is not https or wss. New rejects them before it sends
-// any request, and another attempt with the same configuration fails the same
-// way.
+// to an API key or an Authorization header, a certificate fingerprint that is
+// malformed or next to a base URL that is not https or wss, or WithTLSConfig or
+// WithCertificateFingerprint while http.DefaultTransport is not an
+// *http.Transport. New rejects them before it sends any request, and another
+// attempt with the same configuration fails the same way.
 //
 // What the server makes of an API key is not a RequestConfigError, see
 // ErrAPIKeyUnsupported, ErrAPIKeySetupRequired and ErrAPIKeyRejected.
@@ -60,7 +64,10 @@ type RequestConfigError struct {
 	// them RequestConfigUserinfo, for WithAPIKey next to another credential or
 	// WithAutosetup RequestConfigAPIKey, and for a certificate fingerprint next
 	// to a base URL that is not https or wss
-	// RequestConfigCertificateFingerprint.
+	// RequestConfigCertificateFingerprint. For an http.DefaultTransport that is
+	// not an *http.Transport it is RequestConfigTLSConfig if WithTLSConfig is
+	// given, also next to a fingerprint, and
+	// RequestConfigCertificateFingerprint otherwise.
 	Option RequestConfigOption
 
 	// Header is the name of the rejected header for RequestConfigHeaders and

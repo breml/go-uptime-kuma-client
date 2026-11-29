@@ -285,13 +285,13 @@ func (t *asyncPongTransport) nextPong() bool {
 	return t.sending
 }
 
-// cookieWebSocket is the socket.io library's WebSocket implementation with
-// three differences: the handshake request carries the cookies the jar holds for
-// the target, which is how the session cookie reaches the server on an
-// upgraded connection, and the headers WithHeaders configured; and it leaves
-// the payload limit at x/net's 32 MiB instead of the library's 4 MiB, see
-// maxPollingPayloadSize; and it reports a failed dial to onDialError, see
-// newSocketIOClient.
+// cookieWebSocket stands in for the socket.io library's WebSocket
+// implementation. Its handshake uses the TLS configuration of WithTLSConfig and
+// WithCertificateFingerprint, and carries the headers WithHeaders configured
+// and the cookies the jar holds for the target, which is how the session cookie
+// reaches the server on an upgraded connection. It leaves the payload limit at
+// x/net's 32 MiB instead of the library's 4 MiB, see maxPollingPayloadSize, and
+// reports a failed dial to onDialError, see newSocketIOClient.
 type cookieWebSocket struct {
 	jar         http.CookieJar
 	headers     *requestHeaderSet
@@ -364,6 +364,9 @@ func (w *cookieWebSocket) open(ctx context.Context, target *url.URL, origin *url
 
 	if w.tlsConfig != nil {
 		config.TlsConfig = w.tlsConfig.Clone()
+
+		// The handshake is HTTP/1.1, whatever the HTTP requests negotiate.
+		config.TlsConfig.NextProtos = nil
 	}
 
 	if cookie := cookieHeader(w.jar, target); cookie != "" {

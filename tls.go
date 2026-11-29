@@ -14,17 +14,30 @@ import (
 
 // ErrCertificateFingerprintMismatch is returned, wrapped, when the server
 // presents a certificate other than the one pinned with
-// WithCertificateFingerprint.
+// WithCertificateFingerprint. The message names the fingerprint of the
+// certificate the server presented.
 var ErrCertificateFingerprintMismatch = errors.New("server certificate does not match the pinned fingerprint")
 
 // WithTLSConfig sets the TLS configuration for every connection the client
 // makes: the HTTP requests (login, autosetup, long-polling) and the WebSocket
 // handshake. Use it to trust a private CA (RootCAs) or to present a client
-// certificate. The config is cloned, so later changes by the caller have no
-// effect. The HTTP requests go through a clone of http.DefaultTransport without
-// its DialTLSContext and DialTLS, which would ignore the config. A later WithTLSConfig replaces an earlier one;
-// WithCertificateFingerprint is independent of it and combines with it in
-// either order.
+// certificate. NextProtos applies to the HTTP requests only, the WebSocket
+// handshake is always HTTP/1.1.
+//
+// The config is cloned when the option is created, so setting its fields
+// afterwards has no effect. The clone is shallow: what the fields refer to,
+// such as the RootCAs pool, is shared and must not be changed afterwards.
+//
+// The HTTP requests go through a clone of http.DefaultTransport, made by New,
+// without its DialTLSContext and DialTLS, which would ignore the config, and
+// with HTTP/2 connections of its own. New fails with a RequestConfigError if
+// http.DefaultTransport is not an *http.Transport.
+//
+// A later WithTLSConfig replaces an earlier one. WithCertificateFingerprint can
+// be given before or after it, and replaces its verification of the server's
+// certificate, so RootCAs has no effect next to it. The rest of the config
+// still applies, such as the client certificates and VerifyConnection, which
+// runs once the fingerprint matched, but without VerifiedChains.
 func WithTLSConfig(cfg *tls.Config) Option {
 	cloned := cfg.Clone()
 
@@ -36,11 +49,16 @@ func WithTLSConfig(cfg *tls.Config) Option {
 // WithCertificateFingerprint pins the server's certificate: the SHA-256
 // fingerprint of its leaf certificate, in hex, upper or lower case, with
 // optional ':' separators, as `openssl x509 -fingerprint -sha256` prints it.
-// It allows connecting to a server with a self-signed certificate: the chain
-// and the host name are not verified, instead every connection, the HTTP
-// requests and the WebSocket, is refused unless the server presents exactly
-// that certificate, see ErrCertificateFingerprintMismatch. It combines with
-// WithTLSConfig in either order.
+// It allows connecting to a server with a self-signed certificate: the chain,
+// the host name and the validity period are not verified, instead every
+// connection, the HTTP requests and the WebSocket, is refused unless the server
+// presents exactly that certificate, see ErrCertificateFingerprintMismatch. See
+// WithTLSConfig for what still applies of a TLS config next to it, and for the
+// http.DefaultTransport it needs as well.
+//
+// A renewed certificate has another fingerprint, even with the same key, so the
+// pin has to be updated with it. For a certificate that is renewed
+// automatically, trust its CA with WithTLSConfig instead.
 //
 // New rejects, with a RequestConfigError, a fingerprint that is malformed, and
 // one next to a base URL that is not https or wss, where there is no
@@ -150,6 +168,43 @@ func badFingerprintError() error {
 	}
 }
 
+// newTLSTransport returns a clone of http.DefaultTransport every connection of
+// which is made with tlsConfig. It fails, naming option, if there is nothing to
+// clone: sending the requests through http.DefaultTransport as it is would
+// ignore tlsConfig.
+func newTLSTransport(tlsConfig *tls.Config, option RequestConfigOption) (*http.Transport, error) {
+	defaultTransport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return nil, &RequestConfigError{
+			Option: option,
+			message: fmt.Sprintf(
+				"tls: %s needs http.DefaultTransport to be an *http.Transport, it is a %T",
+				option, http.DefaultTransport,
+			),
+		}
+	}
+
+	transport := defaultTransport.Clone()
+	transport.TLSClientConfig = tlsConfig.Clone()
+
+	// With a TLS dialer of its own, the transport ignores TLSClientConfig,
+	// and the pinned fingerprint with it.
+	transport.DialTLSContext = nil
+	transport.DialTLS = nil //nolint:staticcheck // Deprecated, but still used by the transport if set.
+
+	// An HTTP/2 hook, such as the one of x/net's http2.ConfigureTransport, can
+	// send the requests over a connection of the original transport, which
+	// tlsConfig never applied to. Without the hook, the clone sets up HTTP/2 on
+	// its own if forced to. A map without one turns HTTP/2 off, and is kept.
+	_, hasHook := transport.TLSNextProto["h2"]
+	if hasHook {
+		transport.TLSNextProto = nil
+		transport.ForceAttemptHTTP2 = true
+	}
+
+	return transport, nil
+}
+
 // newHTTPClient builds the http.Client the probe, the login and the long
 // polling share: the cookie jar, the configured headers and, for the TLS
 // configuration the options ask for, a clone of the default transport.
@@ -159,26 +214,21 @@ func (c *Client) newHTTPClient(jar http.CookieJar, httpBase *url.URL) (*http.Cli
 		return nil, err
 	}
 
-	c.tlsConfig = tlsConfig
-
 	base := http.DefaultTransport
 
 	if tlsConfig != nil {
-		transport, ok := http.DefaultTransport.(*http.Transport)
-		if !ok {
-			return nil, errors.New("tls: default http transport is not an *http.Transport")
+		option := RequestConfigTLSConfig
+		if c.tlsConfig == nil {
+			option = RequestConfigCertificateFingerprint
 		}
 
-		transport = transport.Clone()
-		transport.TLSClientConfig = tlsConfig.Clone()
-
-		// With a TLS dialer of its own, the transport ignores TLSClientConfig,
-		// and the pinned fingerprint with it.
-		transport.DialTLSContext = nil
-		transport.DialTLS = nil //nolint:staticcheck // Deprecated, but still used by the transport if set.
-
-		base = transport
+		base, err = newTLSTransport(tlsConfig, option)
+		if err != nil {
+			return nil, err
+		}
 	}
+
+	c.tlsConfig = tlsConfig
 
 	return &http.Client{
 		Jar:           jar,
