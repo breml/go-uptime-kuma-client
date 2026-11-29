@@ -2,11 +2,15 @@ package kuma_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -264,6 +268,73 @@ func TestTLSDialerOfDefaultTransport(t *testing.T) {
 			require.ErrorAs(t, err, &verifyErr)
 		})
 	}
+}
+
+// TestWebSocketFingerprintMismatch covers a server whose certificate changes
+// between the HTTP requests and the WebSocket handshake: New reports the
+// mismatch, and does so at once instead of waiting for its context.
+func TestWebSocketFingerprintMismatch(t *testing.T) {
+	// The fake does not offer HTTP/2, so the WebSocket handshake is the one
+	// that comes without the ALPN protocols net/http offers.
+	server := httptest.NewUnstartedServer(&fakeSocketIOServerWithWebSocket{})
+	other := newOtherCertificate(t)
+
+	var websocketHandshakes atomic.Int64
+
+	server.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			if len(hello.SupportedProtos) > 0 {
+				return nil, nil //nolint:nilnil // Documented as keeping the server's config.
+			}
+
+			websocketHandshakes.Add(1)
+
+			return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{other}}, nil
+		},
+	}
+	server.StartTLS()
+
+	t.Cleanup(func() {
+		server.CloseClientConnections()
+		server.Close()
+	})
+
+	sum := sha256.Sum256(server.Certificate().Raw)
+	otherSum := sha256.Sum256(other.Certificate[0])
+
+	// No WithConnectTimeout: nothing but the mismatch ends the wait early.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	_, err := kuma.New(ctx, server.URL, "admin", "admin1",
+		kuma.WithAuthScheme(kuma.AuthSchemeSocket),
+		kuma.WithCertificateFingerprint(hex.EncodeToString(sum[:])))
+
+	require.NoError(t, ctx.Err(), "New does not wait for its context")
+	require.ErrorIs(t, err, kuma.ErrCertificateFingerprintMismatch)
+	require.ErrorContains(t, err, hex.EncodeToString(otherSum[:]))
+	require.Positive(t, websocketHandshakes.Load(), "the WebSocket handshake is what failed")
+}
+
+// newOtherCertificate creates a self-signed certificate other than the one
+// httptest uses.
+func newOtherCertificate(t *testing.T) tls.Certificate {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 // TestWebSocketOverTLS covers the WebSocket upgrade, which does not go through

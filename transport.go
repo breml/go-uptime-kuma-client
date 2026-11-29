@@ -110,8 +110,8 @@ func hideUserinfo(baseURL string) string {
 
 // newSocketIOClient builds the socket.io client for baseURL with transports
 // that carry the cookies in the jar of httpClient: the long-polling requests
-// through httpClient itself, and the WebSocket handshake through
-// cookieWebSocket.
+// through httpClient itself, and the WebSocket handshake through webSocket,
+// which has to hold the same jar.
 //
 // The library's own transports take neither a cookie jar nor a header, and an
 // Uptime Kuma 3.x server authenticates a socket.io connection by the session
@@ -129,12 +129,17 @@ func hideUserinfo(baseURL string) string {
 // not pass it on, so a command would otherwise be sent into the dead
 // connection and wait for an ack that cannot come. It is not called for a
 // close the client asked for itself.
+//
+// The onDialError of webSocket is called when the WebSocket connection cannot
+// be opened. The engine.io client has stopped polling by then and does not
+// resume it, so the connection never comes up, but it only logs the error. The
+// call is made with a lock of the engine.io client held, so it must neither
+// block nor call back into that client.
 func newSocketIOClient(
 	baseURL string,
 	logger socketio.Logger,
 	httpClient *http.Client,
-	headers *requestHeaderSet,
-	tlsConfig *tls.Config,
+	webSocket *cookieWebSocket,
 	onClose func(),
 ) (*socketio.Client, error) {
 	parsed, err := url.Parse(baseURL)
@@ -148,7 +153,7 @@ func newSocketIOClient(
 
 	wsTransport, err := enginews.NewTransport(
 		enginews.WithLogger(logger),
-		enginews.WithWebSocket(&cookieWebSocket{jar: httpClient.Jar, headers: headers, tlsConfig: tlsConfig}),
+		enginews.WithWebSocket(webSocket),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create websocket transport: %w", err)
@@ -280,47 +285,32 @@ func (t *asyncPongTransport) nextPong() bool {
 	return t.sending
 }
 
-// cookieWebSocket is the socket.io library's WebSocket implementation with two
-// differences: the handshake request carries the cookies the jar holds for
+// cookieWebSocket is the socket.io library's WebSocket implementation with
+// three differences: the handshake request carries the cookies the jar holds for
 // the target, which is how the session cookie reaches the server on an
 // upgraded connection, and the headers WithHeaders configured; and it leaves
 // the payload limit at x/net's 32 MiB instead of the library's 4 MiB, see
-// maxPollingPayloadSize.
+// maxPollingPayloadSize; and it reports a failed dial to onDialError, see
+// newSocketIOClient.
 type cookieWebSocket struct {
-	jar       http.CookieJar
-	headers   *requestHeaderSet
-	tlsConfig *tls.Config
-	conn      *websocket.Conn
+	jar         http.CookieJar
+	headers     *requestHeaderSet
+	tlsConfig   *tls.Config
+	onDialError func(err error)
+	conn        *websocket.Conn
 }
 
 // Dial opens the WebSocket connection with the jar's cookies and the
 // configured headers on the handshake, the way headerRoundTripper adds them
 // to the long-polling requests: only for the server's own origin, see
-// requestHeaderSet.
+// requestHeaderSet. An error is reported to onDialError too.
 func (w *cookieWebSocket) Dial(ctx context.Context, target *url.URL, origin *url.URL) error {
-	config, err := websocket.NewConfig(target.String(), origin.String())
+	err := w.open(ctx, target, origin)
 	if err != nil {
-		return fmt.Errorf("create websocket config: %w", err)
+		w.onDialError(err)
 	}
 
-	if w.tlsConfig != nil {
-		config.TlsConfig = w.tlsConfig.Clone()
-	}
-
-	if cookie := cookieHeader(w.jar, target); cookie != "" {
-		config.Header.Set("Cookie", cookie)
-	}
-
-	w.headers.apply(config.Header, target)
-
-	conn, err := config.DialContext(ctx)
-	if err != nil {
-		return fmt.Errorf("dial websocket: %w", err)
-	}
-
-	w.conn = conn
-
-	return nil
+	return err
 }
 
 // Send writes a message frame to the WebSocket connection.
@@ -361,6 +351,40 @@ func (w *cookieWebSocket) Close() error {
 	if err != nil {
 		return fmt.Errorf("close: %w", err)
 	}
+
+	return nil
+}
+
+// open is Dial without the report to onDialError.
+func (w *cookieWebSocket) open(ctx context.Context, target *url.URL, origin *url.URL) error {
+	config, err := websocket.NewConfig(target.String(), origin.String())
+	if err != nil {
+		return fmt.Errorf("create websocket config: %w", err)
+	}
+
+	if w.tlsConfig != nil {
+		config.TlsConfig = w.tlsConfig.Clone()
+	}
+
+	if cookie := cookieHeader(w.jar, target); cookie != "" {
+		config.Header.Set("Cookie", cookie)
+	}
+
+	w.headers.apply(config.Header, target)
+
+	conn, err := config.DialContext(ctx)
+	if err != nil {
+		// A DialError does not unwrap to its cause, such as
+		// ErrCertificateFingerprintMismatch.
+		dialErr, ok := errors.AsType[*websocket.DialError](err)
+		if ok {
+			err = dialErr.Err
+		}
+
+		return fmt.Errorf("dial websocket on %s: %w", target.Host, err)
+	}
+
+	w.conn = conn
 
 	return nil
 }
