@@ -16,6 +16,12 @@ import (
 // presents a certificate other than the one pinned with
 // WithCertificateFingerprint. The message names the fingerprint of the
 // certificate the server presented.
+//
+// New and Resync return it for a mismatch until their socket.io connection is
+// up, and for one on an HTTP login. On a long-polling connection that is up, a
+// command that cannot be sent returns it, but a poll is tried again, so a
+// certificate that changed can show up as ErrConnectionLost or a timeout
+// instead.
 var ErrCertificateFingerprintMismatch = errors.New("server certificate does not match the pinned fingerprint")
 
 // WithTLSConfig sets the TLS configuration for every connection the client

@@ -135,11 +135,19 @@ func hideUserinfo(baseURL string) string {
 // resume it, so the connection never comes up, but it only logs the error. The
 // call is made with a lock of the engine.io client held, so it must neither
 // block nor call back into that client.
+//
+// onPollingError is called for the errors of the long-polling requests that
+// keep a connection from coming up, but that the library only logs too: a
+// packet that could not be sent, such as the socket.io CONNECT, which is not
+// sent again, and a server certificate other than the pinned one, on any
+// request. It is also called once the connection is up, must not block, and
+// is not called for a request that was cancelled.
 func newSocketIOClient(
 	baseURL string,
 	logger socketio.Logger,
 	httpClient *http.Client,
 	webSocket *cookieWebSocket,
+	onPollingError func(err error),
 	onClose func(),
 ) (*socketio.Client, error) {
 	parsed, err := url.Parse(baseURL)
@@ -162,7 +170,7 @@ func newSocketIOClient(
 	pollingTransport, err := enginepolling.NewTransport(
 		enginepolling.WithLogger(logger),
 		enginepolling.WithDefaultPinger(time.NewTicker(defaultPollingInterval)),
-		enginepolling.WithHTTPClient(httpClient),
+		enginepolling.WithHTTPClient(&pollingHTTPClient{Client: httpClient, onMismatch: onPollingError}),
 		enginepolling.WithMaxPayloadSize(maxPollingPayloadSize),
 	)
 	if err != nil {
@@ -174,7 +182,11 @@ func newSocketIOClient(
 		engineio.WithLogger(logger),
 		engineio.WithSupportedTransports([]engineio.Transport{
 			wsTransport,
-			&asyncPongTransport{enginePollingTransport: pollingTransport, logger: logger},
+			&asyncPongTransport{
+				enginePollingTransport: pollingTransport,
+				logger:                 logger,
+				onSendError:            onPollingError,
+			},
 		}),
 		// A connection the library re-established on its own would come up
 		// without a login on a 2.x server and behind the back of the state
@@ -196,6 +208,26 @@ func newSocketIOClient(
 	}
 
 	return client, nil
+}
+
+// pollingHTTPClient is the http.Client of the long-polling transport, except
+// that it reports a server certificate other than the pinned one to
+// onMismatch. The library retries a poll that failed and only logs why.
+type pollingHTTPClient struct {
+	*http.Client
+
+	onMismatch func(err error)
+}
+
+// Do sends req.
+func (c *pollingHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	resp, err := c.Client.Do(req)
+	if errors.Is(err, ErrCertificateFingerprintMismatch) {
+		c.onMismatch(err)
+	}
+
+	//nolint:wrapcheck // the transport gets the errors of the http.Client as they are.
+	return resp, err
 }
 
 // pongPacket is the engine.io packet a ping is answered with.
@@ -224,7 +256,8 @@ type enginePollingTransport = enginepolling.Transport
 type asyncPongTransport struct {
 	*enginePollingTransport
 
-	logger socketio.Logger
+	logger      socketio.Logger
+	onSendError func(err error)
 
 	mu sync.Mutex
 	// sending is whether a pong is in flight, owed whether another one has to
@@ -236,11 +269,17 @@ type asyncPongTransport struct {
 // SendMessage sends message, and does not wait for it to be sent if it is a
 // pong. A pong whose request fails is only logged, which is all the engine.io
 // client does about it too. The library does not check the status of the
-// response, so a pong the server rejects counts as sent.
+// response, so a pong the server rejects counts as sent. The error of any other
+// message is reported to onSendError too, unless its request was cancelled.
 func (t *asyncPongTransport) SendMessage(message []byte) error {
 	if string(message) != pongPacket {
+		err := t.enginePollingTransport.SendMessage(message)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.onSendError(err)
+		}
+
 		//nolint:wrapcheck // a transport passes its errors on as they are.
-		return t.enginePollingTransport.SendMessage(message)
+		return err
 	}
 
 	t.mu.Lock()
