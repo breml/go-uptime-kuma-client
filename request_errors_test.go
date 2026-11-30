@@ -2,6 +2,7 @@ package kuma_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -107,6 +108,18 @@ func TestRequestConfigError(t *testing.T) {
 			opts:       []kuma.Option{basicAuth},
 			wantOption: kuma.RequestConfigUserinfo,
 			wantPrefix: "base url: userinfo",
+		},
+		{
+			name:       "malformed certificate fingerprint",
+			opts:       []kuma.Option{kuma.WithCertificateFingerprint("abc")},
+			wantOption: kuma.RequestConfigCertificateFingerprint,
+			wantPrefix: "certificate fingerprint: want the SHA-256",
+		},
+		{
+			name:       "certificate fingerprint without TLS",
+			opts:       []kuma.Option{kuma.WithCertificateFingerprint(strings.Repeat("00", sha256.Size))},
+			wantOption: kuma.RequestConfigCertificateFingerprint,
+			wantPrefix: "certificate fingerprint: WithCertificateFingerprint needs an https or wss base url",
 		},
 	}
 

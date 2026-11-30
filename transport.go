@@ -2,6 +2,7 @@ package kuma
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -108,9 +109,9 @@ func hideUserinfo(baseURL string) string {
 }
 
 // newSocketIOClient builds the socket.io client for baseURL with transports
-// that carry the cookies in jar: the long-polling requests through httpClient,
-// which holds the same jar, and the WebSocket handshake through
-// cookieWebSocket.
+// that carry the cookies in the jar of httpClient: the long-polling requests
+// through httpClient itself, and the WebSocket handshake through webSocket,
+// which has to hold the same jar.
 //
 // The library's own transports take neither a cookie jar nor a header, and an
 // Uptime Kuma 3.x server authenticates a socket.io connection by the session
@@ -128,12 +129,25 @@ func hideUserinfo(baseURL string) string {
 // not pass it on, so a command would otherwise be sent into the dead
 // connection and wait for an ack that cannot come. It is not called for a
 // close the client asked for itself.
+//
+// The onDialError of webSocket is called when the WebSocket connection cannot
+// be opened. The engine.io client has stopped polling by then and does not
+// resume it, so the connection never comes up, but it only logs the error. The
+// call is made with a lock of the engine.io client held, so it must neither
+// block nor call back into that client.
+//
+// onPollingError is called for the errors of the long-polling requests that
+// keep a connection from coming up, but that the library only logs too: a
+// packet that could not be sent, such as the socket.io CONNECT, which is not
+// sent again, and a server certificate other than the pinned one, on any
+// request. It is also called once the connection is up, must not block, and
+// is not called for a request that was cancelled.
 func newSocketIOClient(
 	baseURL string,
 	logger socketio.Logger,
 	httpClient *http.Client,
-	jar http.CookieJar,
-	headers *requestHeaderSet,
+	webSocket *cookieWebSocket,
+	onPollingError func(err error),
 	onClose func(),
 ) (*socketio.Client, error) {
 	parsed, err := url.Parse(baseURL)
@@ -147,7 +161,7 @@ func newSocketIOClient(
 
 	wsTransport, err := enginews.NewTransport(
 		enginews.WithLogger(logger),
-		enginews.WithWebSocket(&cookieWebSocket{jar: jar, headers: headers}),
+		enginews.WithWebSocket(webSocket),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create websocket transport: %w", err)
@@ -156,7 +170,7 @@ func newSocketIOClient(
 	pollingTransport, err := enginepolling.NewTransport(
 		enginepolling.WithLogger(logger),
 		enginepolling.WithDefaultPinger(time.NewTicker(defaultPollingInterval)),
-		enginepolling.WithHTTPClient(httpClient),
+		enginepolling.WithHTTPClient(&pollingHTTPClient{Client: httpClient, onMismatch: onPollingError}),
 		enginepolling.WithMaxPayloadSize(maxPollingPayloadSize),
 	)
 	if err != nil {
@@ -168,7 +182,11 @@ func newSocketIOClient(
 		engineio.WithLogger(logger),
 		engineio.WithSupportedTransports([]engineio.Transport{
 			wsTransport,
-			&asyncPongTransport{enginePollingTransport: pollingTransport, logger: logger},
+			&asyncPongTransport{
+				enginePollingTransport: pollingTransport,
+				logger:                 logger,
+				onSendError:            onPollingError,
+			},
 		}),
 		// A connection the library re-established on its own would come up
 		// without a login on a 2.x server and behind the back of the state
@@ -190,6 +208,26 @@ func newSocketIOClient(
 	}
 
 	return client, nil
+}
+
+// pollingHTTPClient is the http.Client of the long-polling transport, except
+// that it reports a server certificate other than the pinned one to
+// onMismatch. The library retries a poll that failed and only logs why.
+type pollingHTTPClient struct {
+	*http.Client
+
+	onMismatch func(err error)
+}
+
+// Do sends req.
+func (c *pollingHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	resp, err := c.Client.Do(req)
+	if errors.Is(err, ErrCertificateFingerprintMismatch) {
+		c.onMismatch(err)
+	}
+
+	//nolint:wrapcheck // the transport gets the errors of the http.Client as they are.
+	return resp, err
 }
 
 // pongPacket is the engine.io packet a ping is answered with.
@@ -218,7 +256,8 @@ type enginePollingTransport = enginepolling.Transport
 type asyncPongTransport struct {
 	*enginePollingTransport
 
-	logger socketio.Logger
+	logger      socketio.Logger
+	onSendError func(err error)
 
 	mu sync.Mutex
 	// sending is whether a pong is in flight, owed whether another one has to
@@ -230,11 +269,17 @@ type asyncPongTransport struct {
 // SendMessage sends message, and does not wait for it to be sent if it is a
 // pong. A pong whose request fails is only logged, which is all the engine.io
 // client does about it too. The library does not check the status of the
-// response, so a pong the server rejects counts as sent.
+// response, so a pong the server rejects counts as sent. The error of any other
+// message is reported to onSendError too, unless its request was cancelled.
 func (t *asyncPongTransport) SendMessage(message []byte) error {
 	if string(message) != pongPacket {
+		err := t.enginePollingTransport.SendMessage(message)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.onSendError(err)
+		}
+
 		//nolint:wrapcheck // a transport passes its errors on as they are.
-		return t.enginePollingTransport.SendMessage(message)
+		return err
 	}
 
 	t.mu.Lock()
@@ -279,42 +324,32 @@ func (t *asyncPongTransport) nextPong() bool {
 	return t.sending
 }
 
-// cookieWebSocket is the socket.io library's WebSocket implementation with two
-// differences: the handshake request carries the cookies the jar holds for
-// the target, which is how the session cookie reaches the server on an
-// upgraded connection, and the headers WithHeaders configured; and it leaves
-// the payload limit at x/net's 32 MiB instead of the library's 4 MiB, see
-// maxPollingPayloadSize.
+// cookieWebSocket stands in for the socket.io library's WebSocket
+// implementation. Its handshake uses the TLS configuration of WithTLSConfig and
+// WithCertificateFingerprint, and carries the headers WithHeaders configured
+// and the cookies the jar holds for the target, which is how the session cookie
+// reaches the server on an upgraded connection. It leaves the payload limit at
+// x/net's 32 MiB instead of the library's 4 MiB, see maxPollingPayloadSize, and
+// reports a failed dial to onDialError, see newSocketIOClient.
 type cookieWebSocket struct {
-	jar     http.CookieJar
-	headers *requestHeaderSet
-	conn    *websocket.Conn
+	jar         http.CookieJar
+	headers     *requestHeaderSet
+	tlsConfig   *tls.Config
+	onDialError func(err error)
+	conn        *websocket.Conn
 }
 
 // Dial opens the WebSocket connection with the jar's cookies and the
 // configured headers on the handshake, the way headerRoundTripper adds them
 // to the long-polling requests: only for the server's own origin, see
-// requestHeaderSet.
+// requestHeaderSet. An error is reported to onDialError too.
 func (w *cookieWebSocket) Dial(ctx context.Context, target *url.URL, origin *url.URL) error {
-	config, err := websocket.NewConfig(target.String(), origin.String())
+	err := w.open(ctx, target, origin)
 	if err != nil {
-		return fmt.Errorf("create websocket config: %w", err)
+		w.onDialError(err)
 	}
 
-	if cookie := cookieHeader(w.jar, target); cookie != "" {
-		config.Header.Set("Cookie", cookie)
-	}
-
-	w.headers.apply(config.Header, target)
-
-	conn, err := config.DialContext(ctx)
-	if err != nil {
-		return fmt.Errorf("dial websocket: %w", err)
-	}
-
-	w.conn = conn
-
-	return nil
+	return err
 }
 
 // Send writes a message frame to the WebSocket connection.
@@ -355,6 +390,43 @@ func (w *cookieWebSocket) Close() error {
 	if err != nil {
 		return fmt.Errorf("close: %w", err)
 	}
+
+	return nil
+}
+
+// open is Dial without the report to onDialError.
+func (w *cookieWebSocket) open(ctx context.Context, target *url.URL, origin *url.URL) error {
+	config, err := websocket.NewConfig(target.String(), origin.String())
+	if err != nil {
+		return fmt.Errorf("create websocket config: %w", err)
+	}
+
+	if w.tlsConfig != nil {
+		config.TlsConfig = w.tlsConfig.Clone()
+
+		// The handshake is HTTP/1.1, whatever the HTTP requests negotiate.
+		config.TlsConfig.NextProtos = nil
+	}
+
+	if cookie := cookieHeader(w.jar, target); cookie != "" {
+		config.Header.Set("Cookie", cookie)
+	}
+
+	w.headers.apply(config.Header, target)
+
+	conn, err := config.DialContext(ctx)
+	if err != nil {
+		// A DialError does not unwrap to its cause, such as
+		// ErrCertificateFingerprintMismatch.
+		dialErr, ok := errors.AsType[*websocket.DialError](err)
+		if ok {
+			err = dialErr.Err
+		}
+
+		return fmt.Errorf("dial websocket on %s: %w", target.Host, err)
+	}
+
+	w.conn = conn
 
 	return nil
 }

@@ -108,6 +108,46 @@ func main() {
 }
 ```
 
+## Self-signed certificates
+
+To trust a private CA, pass it as `RootCAs`. To accept a self-signed
+certificate, pin its SHA-256 fingerprint (hex, `:` separators optional) with
+`WithCertificateFingerprint`. The chain, the host name and the expiry are then
+not verified, and `RootCAs` has no effect, but the connection is refused unless
+the server presents exactly that certificate:
+
+```sh
+openssl s_client -connect kuma.example.com:443 </dev/null 2>/dev/null |
+  openssl x509 -noout -fingerprint -sha256
+```
+
+This prints the certificate of whatever answers. Before you pin it, compare it
+with the certificate file on the server:
+
+```sh
+openssl x509 -in cert.pem -noout -fingerprint -sha256
+```
+
+A renewed certificate has another fingerprint, even with the same key, so update
+the pin with it. If it is renewed automatically, trust its CA instead.
+
+```go
+client, err := kuma.New(ctx, url, "username", "password",
+ kuma.WithTLSConfig(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}))
+
+client, err = kuma.New(ctx, url, "username", "password",
+ kuma.WithCertificateFingerprint("AB:CD:..."))
+```
+
+Both apply to the HTTP requests and the WebSocket connection. A fingerprint
+needs an `https` or `wss` base URL; `New` rejects it next to any other. Both
+options need `http.DefaultTransport` to be an `*http.Transport`, which they
+clone; `New` rejects them if the application replaced it with another type.
+
+The TLS config is cloned, but what it refers to is shared: do not change the
+`RootCAs` pool after passing it. A `VerifyConnection` in it runs after the
+fingerprint matched, but without `VerifiedChains`.
+
 ## Authentication
 
 A username and password is the usual way in. An account with two-factor
@@ -230,9 +270,17 @@ show up in an error.
 - `ErrInvalidRequestConfig` (`*RequestConfigError`): `New` rejected the
   headers, the User-Agent or the API key, `WithAPIKey` next to other
   credentials or `WithAutosetup`, an invalid base URL
-  (`RequestConfigBaseURL`), or userinfo in the base URL next to a key or an
-  `Authorization` header (`RequestConfigUserinfo`). Trying again does not help.
-  `Option` and `Header` name what to change.
+  (`RequestConfigBaseURL`), userinfo in the base URL next to a key or an
+  `Authorization` header (`RequestConfigUserinfo`), a certificate fingerprint
+  that is malformed or used without an `https` or `wss` base URL
+  (`RequestConfigCertificateFingerprint`), or a TLS option while
+  `http.DefaultTransport` is not an `*http.Transport`
+  (`RequestConfigTLSConfig`, or `RequestConfigCertificateFingerprint` without
+  `WithTLSConfig`). Trying again does not help. `Option` and `Header` name what
+  to change.
+- `ErrCertificateFingerprintMismatch`: the server presented another certificate
+  than the pinned one. The error names its fingerprint. Find out why it changed,
+  such as a renewal, before you pin the new one.
 - `ErrRedirectRefused` (`*RedirectError`): a redirect leaves the base URL's
   origin. `HTTPSUpgrade` is set for `http` to `https` on the same host.
 - `ErrAuthSchemeProbe` (`*ProbeError`): the request that tells 2.x and 3.x

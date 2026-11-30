@@ -55,6 +55,11 @@ type socketConn struct {
 	// stops its transport. It is nil until dial ran.
 	cancel context.CancelFunc
 
+	// connectFailed holds the first error that keeps the connection from coming
+	// up and that the socket.io client does not report itself, see
+	// newSocketIOClient. It is buffered, and only dial receives from it.
+	connectFailed chan error
+
 	connect       chan struct{}
 	lost          chan struct{}
 	setupRequired chan struct{}
@@ -90,6 +95,7 @@ func (conn *socketConn) barrier() authBarrier {
 // registered, not yet connected.
 func (c *Client) newSocket() (*socketConn, error) {
 	conn := &socketConn{
+		connectFailed: make(chan error, 1),
 		connect:       make(chan struct{}),
 		lost:          make(chan struct{}),
 		setupRequired: make(chan struct{}),
@@ -109,8 +115,13 @@ func (c *Client) newSocket() (*socketConn, error) {
 		c.baseURL,
 		c.socketioLogger,
 		c.httpClient,
-		c.jar,
-		c.requestHeaderSet,
+		&cookieWebSocket{
+			jar:         c.httpClient.Jar,
+			headers:     c.requestHeaderSet,
+			tlsConfig:   c.tlsConfig,
+			onDialError: conn.failConnect,
+		},
+		conn.failConnect,
 		func() { c.connectionLost(conn) },
 	)
 	if err != nil {
@@ -365,6 +376,18 @@ func (c *Client) dial(ctx context.Context, conn *socketConn) error {
 
 			return fmt.Errorf("connect to server: %w", ErrConnectionLost)
 
+		case err := <-conn.connectFailed:
+			// The connection is torn down once Connect has returned, unless it
+			// returned an error, which is then this one or follows from it.
+			_ = c.abandonConnect(conn, connectErr)
+
+			// The end of the caller's wait can be what made it fail.
+			if ctx.Err() != nil {
+				return fmt.Errorf("connect to server: %w", ctx.Err())
+			}
+
+			return fmt.Errorf("connect to server: %w", err)
+
 		case err := <-connectErr:
 			if err != nil {
 				c.markClosed(conn)
@@ -502,6 +525,15 @@ func (c *Client) connectionLost(conn *socketConn) {
 	}
 
 	c.socketioLogger.Warnf("connection to the server lost")
+}
+
+// failConnect hands err to the dial of conn, see connectFailed. It does not
+// block, and has no effect once the dial returned.
+func (conn *socketConn) failConnect(err error) {
+	select {
+	case conn.connectFailed <- err:
+	default:
+	}
 }
 
 // isLost reports whether conn dropped for good, see connectionLost.

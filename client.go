@@ -3,6 +3,7 @@ package kuma
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -319,9 +320,11 @@ type Client struct {
 	// httpClient and jar are what the HTTP side of the login uses and what
 	// the socket.io transports send their cookies from, see newSocketIOClient;
 	// auth speaks to the authentication endpoints of a 3.x server over them.
-	httpClient *http.Client
-	jar        *cookiejar.Jar
-	auth       *betterAuthClient
+	httpClient      *http.Client
+	jar             *cookiejar.Jar
+	tlsConfig       *tls.Config
+	certFingerprint string
+	auth            *betterAuthClient
 
 	// authScheme is what WithAuthScheme configured, and scheme what New
 	// settled on: the configured one, or the detected one for AuthSchemeAuto.
@@ -679,10 +682,14 @@ func setupDatabase(ctx context.Context, httpClient *http.Client, baseURL string)
 //
 // What goes wrong before the login has typed errors too, for errors.Is and
 // errors.As: ErrInvalidRequestConfig (RequestConfigError) for rejected
-// headers, User-Agent, API key or base URL, ErrRedirectRefused
+// headers, User-Agent, API key, TLS options or base URL, ErrRedirectRefused
 // (RedirectError) for a redirect that leaves the base URL's origin, and
 // ErrAuthSchemeProbe (ProbeError) for an answer to the auth scheme probe that
 // no Uptime Kuma gives.
+//
+// ErrCertificateFingerprintMismatch is for a server that presents another
+// certificate than the pinned one, on an HTTP request or on the WebSocket
+// handshake, and so before or after the login.
 //
 //nolint:revive // Complexity is necessary for complete client initialization and event setup
 func New(ctx context.Context, baseURL string, username string, password string, opts ...Option) (*Client, error) {
@@ -746,11 +753,11 @@ func New(ctx context.Context, baseURL string, username string, password string, 
 	}
 
 	c.jar = jar
-	c.httpClient = &http.Client{
-		Jar:           jar,
-		Transport:     &headerRoundTripper{base: http.DefaultTransport, headers: c.requestHeaderSet},
-		CheckRedirect: checkRedirect(httpBase, c.redirectNote()),
+	c.httpClient, err = c.newHTTPClient(jar, httpBase)
+	if err != nil {
+		return nil, err
 	}
+
 	c.auth = &betterAuthClient{base: httpBase, http: c.httpClient, jar: jar}
 
 	ctxWithConnectTimeout := ctx

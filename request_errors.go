@@ -28,6 +28,13 @@ const (
 	// RequestConfigAPIKey stands for WithAPIKey.
 	RequestConfigAPIKey RequestConfigOption = "WithAPIKey"
 
+	// RequestConfigTLSConfig stands for WithTLSConfig.
+	RequestConfigTLSConfig RequestConfigOption = "WithTLSConfig"
+
+	// RequestConfigCertificateFingerprint stands for
+	// WithCertificateFingerprint.
+	RequestConfigCertificateFingerprint RequestConfigOption = "WithCertificateFingerprint"
+
 	// RequestConfigBaseURL stands for the base URL given to New, which is
 	// invalid.
 	RequestConfigBaseURL RequestConfigOption = "base URL"
@@ -40,10 +47,12 @@ const (
 // RequestConfigError is returned by New when it rejects the headers, the
 // User-Agent or the API key it is configured with, WithAPIKey next to another
 // credential or WithAutosetup, a base URL that does not parse, has no host or
-// whose scheme is not http, https, ws or wss, or a base URL with userinfo next
-// to an API key or an Authorization header. New rejects them before it sends
-// any request, and another attempt with the same configuration fails the same
-// way.
+// whose scheme is not http, https, ws or wss, a base URL with userinfo next
+// to an API key or an Authorization header, a certificate fingerprint that is
+// malformed or next to a base URL that is not https or wss, or WithTLSConfig or
+// WithCertificateFingerprint while http.DefaultTransport is not an
+// *http.Transport. New rejects them before it sends any request, and another
+// attempt with the same configuration fails the same way.
 //
 // What the server makes of an API key is not a RequestConfigError, see
 // ErrAPIKeyUnsupported, ErrAPIKeySetupRequired and ErrAPIKeyRejected.
@@ -52,8 +61,13 @@ const (
 type RequestConfigError struct {
 	// Option is what has to change. For an Authorization header next to
 	// WithAPIKey that is RequestConfigHeaders, for userinfo next to either of
-	// them RequestConfigUserinfo, and for WithAPIKey next to another credential
-	// or WithAutosetup RequestConfigAPIKey.
+	// them RequestConfigUserinfo, for WithAPIKey next to another credential or
+	// WithAutosetup RequestConfigAPIKey, and for a certificate fingerprint next
+	// to a base URL that is not https or wss
+	// RequestConfigCertificateFingerprint. For an http.DefaultTransport that is
+	// not an *http.Transport it is RequestConfigTLSConfig if WithTLSConfig is
+	// given, also next to a fingerprint, and
+	// RequestConfigCertificateFingerprint otherwise.
 	Option RequestConfigOption
 
 	// Header is the name of the rejected header for RequestConfigHeaders and
