@@ -6,6 +6,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	kuma "github.com/breml/go-uptime-kuma-client"
+	"github.com/breml/go-uptime-kuma-client/settings"
 )
 
 func TestSettingsGetAndSet(t *testing.T) {
@@ -103,4 +106,85 @@ func TestSettingsGetAndSet(t *testing.T) {
 		err = client.SetSettings(ctx, *original, "")
 		require.NoError(t, err)
 	})
+}
+
+// TestSettingsAPIToggles covers the settings an Uptime Kuma 3.x server added
+// for /metrics and for "API and MCP".
+func TestSettingsAPIToggles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	if client.AuthScheme() != kuma.AuthSchemeHTTP {
+		t.Skip("the settings exist on Uptime Kuma 3.x only")
+	}
+
+	tests := []struct {
+		name  string
+		field func(s *settings.Settings) **bool
+	}{
+		{
+			name:  "prometheus_api_enabled",
+			field: func(s *settings.Settings) **bool { return &s.PrometheusAPIEnabled },
+		},
+		{
+			name:  "api_enabled",
+			field: func(s *settings.Settings) **bool { return &s.APIEnabled },
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+
+			original, err := client.GetSettings(ctx)
+			require.NoError(t, err)
+
+			t.Cleanup(func() {
+				restoreCtx, restoreCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				defer restoreCancel()
+
+				// A stored setting cannot be removed again, so one that was not
+				// stored goes back to its default.
+				restored := *original
+				if *tc.field(&restored) == nil {
+					*tc.field(&restored) = new(false)
+				}
+
+				require.NoError(t, client.SetSettings(restoreCtx, restored, ""))
+			})
+
+			requireStored := func(want bool) {
+				t.Helper()
+
+				stored, err := client.GetSettings(ctx)
+				require.NoError(t, err)
+				require.NotNil(t, *tc.field(stored))
+				require.Equal(t, want, **tc.field(stored))
+			}
+
+			modified := *original
+
+			for _, value := range []bool{false, true} {
+				*tc.field(&modified) = new(value)
+				require.NoError(t, client.SetSettings(ctx, modified, ""))
+				requireStored(value)
+			}
+
+			// An unrelated write keeps the stored true, whether it sends the
+			// value GetSettings returned or leaves it out.
+			unrelated, err := client.GetSettings(ctx)
+			require.NoError(t, err)
+
+			unrelated.KeepDataPeriodDays = 7
+			require.NoError(t, client.SetSettings(ctx, *unrelated, ""))
+			requireStored(true)
+
+			unrelated.KeepDataPeriodDays = 14
+			*tc.field(unrelated) = nil
+			require.NoError(t, client.SetSettings(ctx, *unrelated, ""))
+			requireStored(true)
+		})
+	}
 }
