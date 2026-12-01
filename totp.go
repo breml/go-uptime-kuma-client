@@ -12,7 +12,9 @@ import (
 )
 
 // totpStep is the time step RFC 6238 uses and the one the server verifies
-// with, see twoFAVerifyOptions in the server's server.js.
+// with. The source for a 2.x server is twoFAVerifyOptions in its server.js; a
+// 3.x server leaves the verification to better-auth's two-factor plugin, whose
+// default is the same.
 const totpStep = 30 * time.Second
 
 // ErrInvalidTOTPSecret is returned when a TOTP secret is empty or not base32,

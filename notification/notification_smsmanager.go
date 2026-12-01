@@ -17,7 +17,9 @@ type SMSManagerDetails struct {
 	APIKey string `json:"smsmanagerApiKey"`
 	// Numbers is the recipient phone number.
 	Numbers string `json:"numbers"`
-	// MessageType is the message gateway type.
+	// MessageType is the message gateway type. It takes effect as of Uptime
+	// Kuma 3.0; 2.x servers up to at least 2.5.12 store it, but always send
+	// "undefined" as the gateway.
 	MessageType string `json:"messageType"`
 }
 

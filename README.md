@@ -14,9 +14,9 @@ go get github.com/breml/go-uptime-kuma-client
 
 ## Requirements
 
-Uptime Kuma 2.x and 3.x, tested against 2.5.6 and the 3.0 nightly image. The
-two lines authenticate differently, see [Authentication](#authentication); the
-client detects which one it talks to.
+Uptime Kuma 2.x and 3.x, tested against 2.5.12, 3.0.0-beta.3 and the 3.0
+nightly image. The two lines authenticate differently, see
+[Authentication](#authentication); the client detects which one it talks to.
 
 Uptime Kuma 1.x is not supported and connecting to it is not expected to work.
 It speaks a different login protocol: it never announces `loginRequired`, so the
@@ -181,9 +181,11 @@ The token is a bearer credential, and for an account with two-factor
 authentication it is a stronger one than the password. Store it the way the
 password would be stored; `WithSessionToken` documents what invalidates it. On
 a 2.x server it never expires. On a 3.x server it is the session cookie, which
-expires after seven days without use and on a password change, so a client
-given the username and password alongside falls back to those and reports the
-dead token through `SessionTokenRejected` or `WithSessionTokenRejectedCallback`.
+expires after seven days without use and on a password change, and becomes
+invalid when the server's `UPTIME_KUMA_AUTH_SECRET` or generated `authSecret`
+changes, so a client given the username and password alongside falls back to
+those and reports the dead token through `SessionTokenRejected` or
+`WithSessionTokenRejectedCallback`.
 
 A server with authentication disabled logs the client in by itself, so it takes
 no credentials at all:
@@ -320,6 +322,21 @@ What differs on a 3.x server, beyond the token's expiry:
   as `ErrRateLimited`, wrapped in a `RateLimitedError` that carries the wait the
   server asked for. Several clients started at once should share a session
   token instead of each signing in.
+- Ten wrong one-time codes in a row lock two-factor verification for the account
+  for 15 minutes, across logins. This is reported as `ErrTwoFactorLocked`, not
+  as `ErrRateLimited`.
+- The setup (`WithAutosetup`) is only possible for ten minutes after the server
+  first checked whether one is needed. After that it needs a restart, and until
+  then `New` fails with a login error. As an alternative, the server creates the
+  first user itself if `UK_INITIAL_ADMIN_USERNAME` and
+  `UK_INITIAL_ADMIN_PASSWORD` are set in its environment; pass those credentials
+  to `New`.
+- The server refuses a password found in a data breach, during the setup as
+  well. Since 3.0.0-beta.2 it accepts the password if it cannot reach the
+  service behind the check. `UPTIME_KUMA_DISABLE_LEAK_PWD_CHECK=1` or
+  `--disable-leak-pwd-check` on the server turns the check off.
+- The server never emits `apiKeyList`. `New` does not wait for it, and fails if
+  `WithReadyEvents` requires it.
 - `Resync` connects again instead of logging in again, because the server has
   no command that resends every list. Commands in flight finish first.
 - There is no replay guard on one-time codes, so two clients may log in with the

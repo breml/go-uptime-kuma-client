@@ -79,8 +79,9 @@
 //
 // # Server Versions
 //
-// The client targets Uptime Kuma 2.x and 3.x and is tested against 2.5.6 and
-// the 3.0 nightly image. The two lines authenticate differently, see
+// The client targets Uptime Kuma 2.x and 3.x and is tested against 2.5.12,
+// 3.0.0-beta.3 and the 3.0 nightly image. The two lines authenticate
+// differently, see
 // [AuthSchemeSocket] and [AuthSchemeHTTP]: a 2.x server takes a login command
 // on the socket.io connection, a 3.x server takes it over HTTP and
 // authenticates the connection from the session cookie that answers it. New

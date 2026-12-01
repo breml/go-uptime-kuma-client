@@ -94,6 +94,11 @@ func (r RealBrowser) MarshalJSON() ([]byte, error) {
 }
 
 // RealBrowserDetails contains realbrowser-specific monitor configuration.
+//
+// The server stores the screenshot of the last check. As of Uptime Kuma 3.0 it
+// is served at /screenshots/<monitorID>.png and requires a session cookie,
+// unless authentication is disabled. Earlier versions serve it without a login
+// at a path that contains a signed token instead of the ID.
 type RealBrowserDetails struct {
 	URL string `json:"url"`
 	// Timeout is the request timeout in seconds. The server stores it in a
@@ -109,7 +114,10 @@ type RealBrowserDetails struct {
 	AcceptedStatusCodes []string `json:"accepted_statuscodes"`
 	RemoteBrowser       *int64   `json:"remote_browser,omitempty"`
 	// ScreenshotDelay is the delay in milliseconds the browser waits before
-	// taking the screenshot. Uptime Kuma only returns the value since 2.5.0;
+	// taking the screenshot. As of Uptime Kuma 3.0 the check waits only for the
+	// page's domcontentloaded event, not for the network to be idle, so a page
+	// that renders late needs a delay to show up in the screenshot.
+	// Uptime Kuma only returns the value since 2.5.0;
 	// earlier versions stored it on create and applied it to the check, but
 	// never echoed it back and silently ignored it on update.
 	// As of 2.5.0 the server rejects negative values and values greater than or

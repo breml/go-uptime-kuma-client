@@ -87,6 +87,17 @@ func (p Push) MarshalJSON() ([]byte, error) {
 }
 
 // PushDetails contains push-specific monitor configuration.
+//
+// Uptime Kuma 3.0 changed how the server handles pushes:
+//
+//   - A push with an explicit status=down skips the retries (MaxRetries): the
+//     monitor goes straight to down. This applies if the status is still down
+//     after UpsideDown has been applied; otherwise the push counts as up.
+//   - As of 3.0.0-beta.3, a push that does not change the status is not saved
+//     if the server already recorded one in the same interval window. The
+//     server still answers it with ok.
+//   - As of 3.0.0-beta.3, while pushes arrive in time, the server checks for
+//     them at a fixed interval instead of relative to the last push.
 type PushDetails struct {
 	PushToken string `json:"pushToken" secret:"true"`
 }
