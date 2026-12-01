@@ -112,12 +112,15 @@ func WithUserAgent(userAgent string) Option {
 // The server reads the key from the socket.io handshake and authenticates
 // the connection with it, provided "API and MCP" (the apiEnabled setting, see
 // settings.Settings.APIEnabled) is turned on in its settings. A client that
-// logs in another way can turn it on with Client.SetSettings. New takes a
-// session the server answers the handshake with as the key being accepted. It
-// does not tell a key it does not know from a key it ignores because that
-// setting is off: either is reported as ErrAPIKeyRejected. A 3.x server with
-// authentication disabled ignores the key altogether and opens a session for
-// any connection, so there even an invalid key "succeeds".
+// logs in another way can turn it on: set the field on the value
+// Client.GetSettings returns and pass that to Client.SetSettings, which
+// overwrites the other settings too.
+//
+// New takes a session the server answers the handshake with as the key being
+// accepted. It does not tell a key it does not know from a key it ignores
+// because that setting is off: either is reported as ErrAPIKeyRejected. A 3.x
+// server with authentication disabled ignores the key altogether and opens a
+// session for any connection, so there even an invalid key "succeeds".
 //
 // A 2.x server has no API key login on the socket.io API. New fails with
 // ErrAPIKeyUnsupported when the scheme is detected as, or pinned to,

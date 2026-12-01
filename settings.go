@@ -23,7 +23,9 @@ func (c *Client) GetSettings(ctx context.Context) (*settings.Settings, error) {
 	return &s, nil
 }
 
-// SetSettings updates the server settings.
+// SetSettings updates the server settings. It overwrites every setting in s,
+// zero values included, except for the optional ones that are nil. To change
+// single settings, modify the value GetSettings returns and pass that.
 func (c *Client) SetSettings(ctx context.Context, s settings.Settings, password string) error {
 	settingsMap, err := structToMap(s)
 	if err != nil {

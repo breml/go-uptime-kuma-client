@@ -199,6 +199,20 @@ On Uptime Kuma 3.x an API key is a further way in, once "API and MCP"
 client, err := kuma.New(ctx, url, "", "", kuma.WithAPIKey(key))
 ```
 
+A client that logs in another way can turn the setting on. Start from the
+settings the server returns, because `SetSettings` overwrites the other
+settings too:
+
+```go
+s, err := client.GetSettings(ctx)
+if err != nil {
+ return err
+}
+
+s.APIEnabled = new(true)
+err = client.SetSettings(ctx, *s, "")
+```
+
 The key goes out as `Authorization: Bearer <key>` (pass it without the
 `Bearer` prefix) and the server authenticates the Socket.IO connection by it,
 with no login and no session: `SessionToken` returns the empty string and
