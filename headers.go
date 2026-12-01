@@ -110,13 +110,17 @@ func WithUserAgent(userAgent string) Option {
 // request the client makes, see WithHeaders.
 //
 // The server reads the key from the socket.io handshake and authenticates
-// the connection with it, provided "API and MCP" (the apiEnabled setting) is
-// turned on in its settings. New takes a session the server answers the
-// handshake with as the key being accepted. It does not tell a key it does
-// not know from a key it ignores because that setting is off: either is
-// reported as ErrAPIKeyRejected. A 3.x server with authentication disabled
-// ignores the key altogether and opens a session for any connection, so there
-// even an invalid key "succeeds".
+// the connection with it, provided "API and MCP" (the apiEnabled setting, see
+// settings.Settings.APIEnabled) is turned on in its settings. A client that
+// logs in another way can turn it on: set the field on the value
+// Client.GetSettings returns and pass that to Client.SetSettings, which
+// overwrites the other settings too.
+//
+// New takes a session the server answers the handshake with as the key being
+// accepted. It does not tell a key it does not know from a key it ignores
+// because that setting is off: either is reported as ErrAPIKeyRejected. A 3.x
+// server with authentication disabled ignores the key altogether and opens a
+// session for any connection, so there even an invalid key "succeeds".
 //
 // A 2.x server has no API key login on the socket.io API. New fails with
 // ErrAPIKeyUnsupported when the scheme is detected as, or pinned to,
@@ -173,8 +177,8 @@ var ErrAPIKeySetupRequired = errors.New(
 // ErrAPIKeyRejected is returned when an Uptime Kuma 3.x server asks a client
 // configured with WithAPIKey for a login instead of authenticating it by the
 // key. The server answers both causes the same way: the key is invalid,
-// expired or revoked, or "API and MCP" (apiEnabled) is turned off in its
-// settings.
+// expired or revoked, or "API and MCP" (apiEnabled, see
+// settings.Settings.APIEnabled) is turned off in its settings.
 var ErrAPIKeyRejected = errors.New(
 	`api key rejected: the key is invalid, expired or revoked, or "API and MCP" ` +
 		"(apiEnabled) is disabled in the server's settings",

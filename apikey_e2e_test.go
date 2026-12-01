@@ -72,7 +72,11 @@ func TestAPIKeyAgainstServer(t *testing.T) {
 		require.Nil(t, keyClient)
 	})
 
-	require.NoError(t, kuma.SetAPIEnabled(admin, ctx, true, testPassword))
+	serverSettings, err := admin.GetSettings(ctx)
+	require.NoError(t, err)
+
+	serverSettings.APIEnabled = new(true)
+	require.NoError(t, admin.SetSettings(ctx, *serverSettings, testPassword))
 
 	t.Run("authenticates the connection by the key", func(t *testing.T) {
 		keyClient, err := newWithKey(key)

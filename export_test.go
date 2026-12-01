@@ -2,7 +2,6 @@ package kuma
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -66,8 +65,8 @@ func AdaptMonitorPayload(scheme AuthScheme, monitorData map[string]any) {
 //     test that hands it build information of its own.
 //   - SameOrigin and CheckRedirect are the origin rule and the redirect policy
 //     the configured headers are bound by, for URLs no test server can have.
-//   - AddAPIKey and SetAPIEnabled put a real 3.x server into the state the
-//     end-to-end tests of WithAPIKey need, see addAPIKey and setAPIEnabled.
+//   - AddAPIKey puts a real 3.x server into the state the end-to-end tests of
+//     WithAPIKey need, see addAPIKey.
 //
 //nolint:gochecknoglobals // the standard way to reach internals from an external test package.
 var (
@@ -75,7 +74,6 @@ var (
 	SameOrigin    = sameOrigin
 	CheckRedirect = checkRedirect
 	AddAPIKey     = (*Client).addAPIKey
-	SetAPIEnabled = (*Client).setAPIEnabled
 )
 
 // SensitiveRedirectNote is the note a refused redirect carries for a client
@@ -128,26 +126,6 @@ func (c *Client) addAPIKey(ctx context.Context, name string) (string, error) {
 	case <-ctx.Done():
 		return "", fmt.Errorf("addAPIKey: %w", ctx.Err())
 	}
-}
-
-// setAPIEnabled, exported as SetAPIEnabled, turns the "API and MCP" setting (apiEnabled) of an Uptime Kuma
-// 3.x server on or off, keeping every other setting as it is. The Settings
-// type has no field for it, since it is a 3.x setting in alpha upstream.
-func (c *Client) setAPIEnabled(ctx context.Context, enabled bool, password string) error {
-	response, err := c.syncEmit(ctx, "getSettings")
-	if err != nil {
-		return err
-	}
-
-	if response.Data == nil {
-		return errors.New("getSettings: no data")
-	}
-
-	response.Data["apiEnabled"] = enabled
-
-	_, err = c.syncEmit(ctx, "setSettings", response.Data, password)
-
-	return err
 }
 
 //nolint:gochecknoglobals // see above.

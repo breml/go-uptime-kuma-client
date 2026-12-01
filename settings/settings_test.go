@@ -100,3 +100,57 @@ func TestSettings_RoundTrip(t *testing.T) {
 
 	require.Equal(t, original, roundTripped)
 }
+
+func TestSettings_OptionalToggles(t *testing.T) {
+	tests := []struct {
+		name  string
+		value *bool
+	}{
+		{name: "nil", value: nil},
+		{name: "false", value: new(false)},
+		{name: "true", value: new(true)},
+	}
+
+	toggles := []struct {
+		key   string
+		field func(s *settings.Settings) **bool
+	}{
+		{
+			key:   "prometheusApiEnabled",
+			field: func(s *settings.Settings) **bool { return &s.PrometheusAPIEnabled },
+		},
+		{
+			key:   "apiEnabled",
+			field: func(s *settings.Settings) **bool { return &s.APIEnabled },
+		},
+	}
+
+	for _, toggle := range toggles {
+		for _, tc := range tests {
+			t.Run(toggle.key+"_"+tc.name, func(t *testing.T) {
+				var original settings.Settings
+
+				*toggle.field(&original) = tc.value
+
+				data, err := json.Marshal(original)
+				require.NoError(t, err)
+
+				var result map[string]any
+				err = json.Unmarshal(data, &result)
+				require.NoError(t, err)
+
+				if tc.value == nil {
+					require.NotContains(t, result, toggle.key)
+				} else {
+					require.Equal(t, *tc.value, result[toggle.key])
+				}
+
+				var roundTripped settings.Settings
+				err = json.Unmarshal(data, &roundTripped)
+				require.NoError(t, err)
+
+				require.Equal(t, original, roundTripped)
+			})
+		}
+	}
+}
