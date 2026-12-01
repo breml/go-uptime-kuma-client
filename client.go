@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -320,12 +321,13 @@ type Client struct {
 	readyEvents                  []string
 	readyGracePeriod             time.Duration
 
-	// baseURL is the server New was given, and baseCtx the context: the
-	// socket.io client keeps reading from a connection until that context is
-	// done, so every connection made for this client - the first one in New,
-	// the next ones by a resync on a 3.x server - is bound to it.
-	baseURL string
-	baseCtx context.Context //nolint:containedctx // the lifetime of every connection, see above.
+	// httpBase is the base URL New was given, normalized by httpBaseURL, and
+	// baseCtx the context: the socket.io client keeps reading from a
+	// connection until that context is done, so every connection made for this
+	// client - the first one in New, the next ones by a resync on a 3.x
+	// server - is bound to it.
+	httpBase *url.URL
+	baseCtx  context.Context //nolint:containedctx // the lifetime of every connection, see above.
 
 	// httpClient and jar are what the HTTP side of the login uses and what
 	// the socket.io transports send their cookies from, see newSocketIOClient;
@@ -540,13 +542,9 @@ func WithReadyGracePeriod(d time.Duration) Option {
 // The function will wait for the server to restart after database configuration.
 //
 //nolint:revive // Complexity is necessary for complete database setup logic
-func setupDatabase(ctx context.Context, httpClient *http.Client, baseURL string) error {
-	// Convert socket.io URL to HTTP URL
-	httpURL := strings.Replace(baseURL, "ws://", "http://", 1)
-	httpURL = strings.Replace(httpURL, "wss://", "https://", 1)
-
+func setupDatabase(ctx context.Context, httpClient *http.Client, httpBase *url.URL) error {
 	// Check if database setup is needed
-	entryPageURL := httpURL + "/api/entry-page"
+	entryPageURL := httpBase.String() + "/api/entry-page"
 
 	var entryPage entryPageResponse
 
@@ -595,7 +593,7 @@ func setupDatabase(ctx context.Context, httpClient *http.Client, baseURL string)
 	}
 
 	// Configure database with SQLite
-	setupDBURL := httpURL + "/setup-database"
+	setupDBURL := httpBase.String() + "/setup-database"
 	setupReq := setupDatabaseRequest{
 		DBConfig: dbConfig{
 			Type: "sqlite",
@@ -695,6 +693,13 @@ func setupDatabase(ctx context.Context, httpClient *http.Client, baseURL string)
 
 // New creates a new Client connected to an Uptime Kuma server.
 //
+// baseURL is the http, https, ws or wss URL of the server. Trailing slashes
+// make no difference, and a query or fragment is ignored. Uptime Kuma cannot be
+// served under a sub-path, so New rejects a URL with a path with a
+// RequestConfigError. It also rejects one with an @, encoded or not, in its
+// query or fragment: that is what a password with a ? or # that is not
+// percent-encoded looks like.
+//
 // username and password have to be set together or both be empty. Passing
 // neither is the way to connect to a server with authentication disabled, and
 // to one that WithSessionToken or WithAPIKey authenticates instead; a server
@@ -731,7 +736,6 @@ func New(ctx context.Context, baseURL string, username string, password string, 
 		readyGracePeriod: defaultReadyGracePeriod,
 		operationTimeout: defaultOperationTimeout,
 
-		baseURL: baseURL,
 		baseCtx: ctx,
 
 		mu:        &sync.Mutex{},
@@ -774,6 +778,8 @@ func New(ctx context.Context, baseURL string, username string, password string, 
 		return nil, err
 	}
 
+	c.httpBase = httpBase
+
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return nil, fmt.Errorf("create cookie jar: %w", err)
@@ -809,7 +815,7 @@ func New(ctx context.Context, baseURL string, username string, password string, 
 
 	// Handle database setup for Uptime Kuma v2 if autosetup is enabled
 	if c.autosetup {
-		err := setupDatabase(ctxWithConnectTimeout, c.httpClient, baseURL)
+		err := setupDatabase(ctxWithConnectTimeout, c.httpClient, httpBase)
 		if err != nil {
 			return nil, fmt.Errorf("database setup: %w", err)
 		}

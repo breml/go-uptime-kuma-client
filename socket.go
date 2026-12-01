@@ -112,7 +112,7 @@ func (c *Client) newSocket() (*socketConn, error) {
 	conn.closeSession = sync.OnceFunc(func() { close(conn.session) })
 
 	socket, err := newSocketIOClient(
-		c.baseURL,
+		c.httpBase,
 		c.socketioLogger,
 		c.httpClient,
 		&cookieWebSocket{

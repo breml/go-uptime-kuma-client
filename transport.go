@@ -34,10 +34,16 @@ const defaultPollingInterval = 10 * time.Second
 // 4 MiB too.
 const maxPollingPayloadSize = websocket.DefaultMaxPayloadBytes
 
-// httpBaseURL returns baseURL with a ws or wss scheme rewritten to the http
-// scheme the server's HTTP endpoints are reached on, parsed. A URL it rejects
-// is a RequestConfigError that hides what may be a user name and password, see
-// hideUserinfo.
+// socketIOPath is the path Uptime Kuma serves socket.io on.
+const socketIOPath = "/socket.io/"
+
+// httpBaseURL parses baseURL and normalizes it to what every request of the
+// client is built from: a ws or wss scheme becomes http or https, and trailing
+// slashes, the query and the fragment are removed. Uptime Kuma cannot be served
+// under a sub-path, so a URL with any other path is rejected, and so is one
+// with an @, encoded or not, in its query or fragment, which is likely part of
+// a user name or password. A URL it rejects is a RequestConfigError that hides
+// what may be a user name and password, see hideUserinfo.
 func httpBaseURL(baseURL string) (*url.URL, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
@@ -82,9 +88,45 @@ func httpBaseURL(baseURL string) (*url.URL, error) {
 		}
 	}
 
-	parsed.Path = strings.TrimSuffix(parsed.Path, "/")
+	// The escaped path, so that an encoded slash is not taken for a trailing one.
+	if strings.Trim(parsed.EscapedPath(), "/") != "" {
+		hidden := hideUserinfo(baseURL)
+		message := fmt.Sprintf(
+			"base url %q: has a path, but Uptime Kuma cannot be served under a sub-path; remove the path",
+			hidden,
+		)
+
+		// A slash in a password ends the host, and the rest becomes the path.
+		if hidden != baseURL {
+			message += ", or, if it is part of a user name or password, percent-encode the special characters in them"
+		}
+
+		return nil, &RequestConfigError{Option: RequestConfigBaseURL, message: message}
+	}
+
+	// So does a question mark or a hash, and the rest becomes the query or
+	// fragment. Dropping that would leave the user name as the host.
+	if start := strings.IndexAny(baseURL, "?#"); start >= 0 {
+		ignored := baseURL[start:]
+
+		if hideUserinfo(ignored) != ignored {
+			return nil, &RequestConfigError{
+				Option: RequestConfigBaseURL,
+				message: fmt.Sprintf(
+					"base url %q: has an @ in its query or fragment; remove the query and fragment, or, if it is "+
+						"part of a user name or password, percent-encode the special characters in them",
+					hideUserinfo(baseURL),
+				),
+			}
+		}
+	}
+
+	parsed.Path = ""
+	parsed.RawPath = ""
 	parsed.RawQuery = ""
+	parsed.ForceQuery = false
 	parsed.Fragment = ""
+	parsed.RawFragment = ""
 
 	return parsed, nil
 }
@@ -108,10 +150,11 @@ func hideUserinfo(baseURL string) string {
 	return "xxxxx" + baseURL[at:]
 }
 
-// newSocketIOClient builds the socket.io client for baseURL with transports
-// that carry the cookies in the jar of httpClient: the long-polling requests
-// through httpClient itself, and the WebSocket handshake through webSocket,
-// which has to hold the same jar.
+// newSocketIOClient builds the socket.io client for the server at httpBase, the
+// base URL as httpBaseURL returns it, with transports that carry the cookies in
+// the jar of httpClient: the long-polling requests through httpClient itself,
+// and the WebSocket handshake through webSocket, which has to hold the same
+// jar.
 //
 // The library's own transports take neither a cookie jar nor a header, and an
 // Uptime Kuma 3.x server authenticates a socket.io connection by the session
@@ -143,21 +186,17 @@ func hideUserinfo(baseURL string) string {
 // request. It is also called once the connection is up, must not block, and
 // is not called for a request that was cancelled.
 func newSocketIOClient(
-	baseURL string,
+	httpBase *url.URL,
 	logger socketio.Logger,
 	httpClient *http.Client,
 	webSocket *cookieWebSocket,
 	onPollingError func(err error),
 	onClose func(),
 ) (*socketio.Client, error) {
-	parsed, err := url.Parse(baseURL)
-	if err != nil {
-		return nil, fmt.Errorf("parse base url: %w", err)
-	}
-
-	if parsed.Path == "" {
-		parsed.Path = "/socket.io/"
-	}
+	// Not JoinPath: on the empty path of httpBase it leaves out the leading
+	// slash, and the jar then finds no cookie for the WebSocket handshake.
+	socketURL := *httpBase
+	socketURL.Path = socketIOPath
 
 	wsTransport, err := enginews.NewTransport(
 		enginews.WithLogger(logger),
@@ -178,7 +217,7 @@ func newSocketIOClient(
 	}
 
 	engineClient, err := engineio.NewClient(
-		engineio.WithURL(parsed),
+		engineio.WithURL(&socketURL),
 		engineio.WithLogger(logger),
 		engineio.WithSupportedTransports([]engineio.Transport{
 			wsTransport,

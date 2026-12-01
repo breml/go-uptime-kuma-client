@@ -474,7 +474,7 @@ func checkRedirect(base *url.URL, note string) func(req *http.Request, via []*ht
 
 		from := via[len(via)-1].URL
 
-		advice := suggestBaseURL(base, via[0].URL, req.URL)
+		advice := suggestBaseURL(via[0].URL, req.URL)
 		if note != "" {
 			advice += ", " + note
 		}
@@ -489,24 +489,20 @@ func checkRedirect(base *url.URL, note string) func(req *http.Request, via []*ht
 	}
 }
 
-// suggestBaseURL tells what to use instead of base after a redirect from the
-// client's first request to target: target without the part of the path the
-// client appended to base, or, for a redirect that does not keep that part,
-// target's origin. The URLs it prints carry no userinfo.
-func suggestBaseURL(base *url.URL, first *url.URL, target *url.URL) string {
+// suggestBaseURL tells what to use as the base URL after a redirect from the
+// client's first request to target: target's origin, if the redirect keeps the
+// path. After any other redirect, such as one that adds a sub-path, which New
+// rejects in a base URL, that origin is only where to look for the server. The
+// URLs it prints carry no userinfo.
+func suggestBaseURL(first *url.URL, target *url.URL) string {
 	origin := target.Scheme + "://" + target.Host
 
-	basePath := strings.TrimSuffix(base.Path, "/")
-	if !strings.HasPrefix(first.Path, basePath) {
+	added, kept := strings.CutSuffix(target.Path, first.Path)
+	if !kept || strings.Trim(added, "/") != "" {
 		return "connect to the server on " + origin
 	}
 
-	appended := strings.TrimPrefix(first.Path, basePath)
-	if !strings.HasSuffix(target.Path, appended) {
-		return "connect to the server on " + origin
-	}
-
-	return "use " + origin + strings.TrimSuffix(strings.TrimSuffix(target.Path, appended), "/") + " as the base URL"
+	return "use " + origin + " as the base URL"
 }
 
 // sensitiveRedirectNote is what a refused redirect adds for a client with

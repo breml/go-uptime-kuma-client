@@ -275,9 +275,7 @@ naming both URLs and, where the redirect tells it, the base URL to use instead
 (the `https` one, for an upgrade). A password in the userinfo
 (`user:password@`) of a valid base URL is redacted in the URLs the client puts
 in its errors. Percent-encode special characters in it: a malformed base URL
-such as `http://admin:password` (no `@`), or a password with an unencoded slash
-that Go reads as part of the path (`http://admin:123/password@host`), can still
-show up in an error.
+such as `http://admin:password` (no `@`) can still show up in an error.
 
 ### Connection errors
 
@@ -285,7 +283,10 @@ show up in an error.
 
 - `ErrInvalidRequestConfig` (`*RequestConfigError`): `New` rejected the
   headers, the User-Agent or the API key, `WithAPIKey` next to other
-  credentials or `WithAutosetup`, an invalid base URL
+  credentials or `WithAutosetup`, an invalid base URL, which includes one with a
+  path other than trailing slashes, as Uptime Kuma cannot be served under a
+  sub-path, and one with an `@` (or `%40`) in its query or fragment, as it is
+  likely part of a password that is not percent-encoded
   (`RequestConfigBaseURL`), userinfo in the base URL next to a key or an
   `Authorization` header (`RequestConfigUserinfo`), a certificate fingerprint
   that is malformed or used without an `https` or `wss` base URL
