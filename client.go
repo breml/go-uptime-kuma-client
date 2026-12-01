@@ -706,9 +706,11 @@ func setupDatabase(ctx context.Context, httpClient *http.Client, baseURL string)
 // ErrAuthRequired, ErrInvalidCredentials, ErrTwoFactorRequired,
 // ErrInvalidTOTPCode, ErrInvalidSessionToken, ErrUserInactive and
 // ErrRateLimited. Those are the rejections an Uptime Kuma 2.x server states;
-// 1.x is not supported, see the package documentation. A client configured
-// with WithAPIKey fails with ErrAPIKeyUnsupported against a 2.x server and
-// with ErrAPIKeyRejected when a 3.x server refuses the key.
+// 1.x is not supported, see the package documentation. A 3.x server also
+// refuses further one-time codes after too many wrong ones, which is
+// ErrTwoFactorLocked. A client configured with WithAPIKey fails with
+// ErrAPIKeyUnsupported against a 2.x server and with ErrAPIKeyRejected when a
+// 3.x server refuses the key.
 //
 // What goes wrong before the login has typed errors too, for errors.Is and
 // errors.As: ErrInvalidRequestConfig (RequestConfigError) for rejected
@@ -1123,7 +1125,8 @@ func (c *Client) Resync(ctx context.Context) error {
 //
 // It is the credential WithSessionToken takes, so a caller can persist it and
 // reconnect later without the password and without a one-time code. It is a
-// bearer credential that does not expire, see WithSessionToken.
+// bearer credential; how long it stays valid depends on the server version,
+// see WithSessionToken.
 func (c *Client) SessionToken() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
