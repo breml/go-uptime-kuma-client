@@ -230,6 +230,51 @@ func TestInvalidBaseURL(t *testing.T) {
 			baseURL: "http://admin:s3cret@",
 			want:    `base url "xxxxx@": no host`,
 		},
+		{
+			name:    "path",
+			baseURL: "http://kuma.invalid/kuma",
+			want:    `base url "http://kuma.invalid/kuma": has a path`,
+		},
+		{
+			name:    "socket.io path",
+			baseURL: "ws://kuma.invalid/socket.io/",
+			want:    `base url "ws://kuma.invalid/socket.io/": has a path`,
+		},
+		{
+			name:    "encoded slash as the path",
+			baseURL: "http://kuma.invalid/%2F",
+			want:    `base url "http://kuma.invalid/%2F": has a path`,
+		},
+		{
+			name:    "path with a password",
+			baseURL: "http://admin:s3cret@kuma.invalid/kuma",
+			want:    `base url "xxxxx@kuma.invalid/kuma": has a path`,
+		},
+		{
+			name:    "password with a slash after digits",
+			baseURL: "http://admin:123/s3cret@kuma.invalid",
+			want:    `percent-encode the special characters`,
+		},
+		{
+			name:    "password with a question mark after digits",
+			baseURL: "http://admin:123?s3cret@kuma.invalid",
+			want:    `base url "xxxxx@kuma.invalid": has an @ in its query or fragment`,
+		},
+		{
+			name:    "password with a hash after digits",
+			baseURL: "http://admin:123#s3cret@kuma.invalid",
+			want:    `base url "xxxxx@kuma.invalid": has an @ in its query or fragment`,
+		},
+		{
+			name:    "password with a slash and a question mark after digits",
+			baseURL: "http://admin:123/?s3cret@kuma.invalid",
+			want:    `base url "xxxxx@kuma.invalid": has an @ in its query or fragment`,
+		},
+		{
+			name:    "password with a question mark before an encoded @",
+			baseURL: "http://admin:123?s3cret%40kuma.invalid",
+			want:    `base url "xxxxx%40kuma.invalid": has an @ in its query or fragment`,
+		},
 	}
 
 	for _, tc := range tests {

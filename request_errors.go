@@ -46,13 +46,14 @@ const (
 
 // RequestConfigError is returned by New when it rejects the headers, the
 // User-Agent or the API key it is configured with, WithAPIKey next to another
-// credential or WithAutosetup, a base URL that does not parse, has no host or
-// whose scheme is not http, https, ws or wss, a base URL with userinfo next
-// to an API key or an Authorization header, a certificate fingerprint that is
-// malformed or next to a base URL that is not https or wss, or WithTLSConfig or
-// WithCertificateFingerprint while http.DefaultTransport is not an
-// *http.Transport. New rejects them before it sends any request, and another
-// attempt with the same configuration fails the same way.
+// credential or WithAutosetup, a base URL that does not parse, has no host, has
+// a path, has an @ in its query or fragment or whose scheme is not http, https,
+// ws or wss, a base URL with userinfo next to an API key or an Authorization
+// header, a certificate fingerprint that is malformed or next to a base URL
+// that is not https or wss, or WithTLSConfig or WithCertificateFingerprint
+// while http.DefaultTransport is not an *http.Transport. New rejects them
+// before it sends any request, and another attempt with the same configuration
+// fails the same way.
 //
 // What the server makes of an API key is not a RequestConfigError, see
 // ErrAPIKeyUnsupported, ErrAPIKeySetupRequired and ErrAPIKeyRejected.
@@ -151,8 +152,7 @@ func (*RedirectError) Unwrap() error {
 // It wraps ErrAuthSchemeProbe, and Err where it is set.
 type ProbeError struct {
 	// URL is the URL of the probe, with a password in its userinfo redacted,
-	// see url.URL.Redacted. A slash in a password that is not percent-encoded
-	// can make it part of the path, which is not redacted.
+	// see url.URL.Redacted.
 	URL string
 
 	// FinalURL is the URL that gave the (last) answer, redacted like URL.

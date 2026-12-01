@@ -705,10 +705,16 @@ func TestCheckRedirect(t *testing.T) {
 			wantUpgrade: true,
 		},
 		{
-			name:        "the upgrade keeps the base path",
-			base:        "http://kuma.example.com/kuma",
+			name:    "to the request's path with an extra slash",
+			base:    "http://kuma.example.com",
+			target:  "http://elsewhere.example.com//api/auth/ok",
+			wantErr: []string{"use http://elsewhere.example.com as the base URL"},
+		},
+		{
+			name:        "the upgrade adds a sub-path",
+			base:        "http://kuma.example.com",
 			target:      "https://kuma.example.com/kuma/api/auth/ok",
-			wantErr:     []string{"upgrades to https", "use https://kuma.example.com/kuma as the base URL"},
+			wantErr:     []string{"upgrades to https", "connect to the server on https://kuma.example.com"},
 			wantUpgrade: true,
 		},
 		{
