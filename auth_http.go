@@ -91,9 +91,14 @@ func (c *Client) settleAuthScheme(ctx context.Context, creds credentials) error 
 }
 
 // ErrTwoFactorLocked is returned when the server refuses to verify any further
-// one-time codes for a login because too many wrong ones were sent, see
-// ErrInvalidTOTPCode. An Uptime Kuma 3.x server locks the login after a
-// handful of wrong codes; the way out is to start a new login.
+// one-time codes because too many wrong ones were sent, see
+// ErrInvalidTOTPCode. An Uptime Kuma 3.x server has two such limits:
+//
+//   - It ends a login after five wrong codes. The way out is a new login.
+//   - It locks two-factor verification for the account for 15 minutes after ten
+//     wrong codes in a row, across logins. A new login is refused as well until
+//     the lock expires, even with a correct code. The server does not state the
+//     remaining time.
 var ErrTwoFactorLocked = errors.New("two-factor authentication locked after too many wrong codes")
 
 // RateLimitedError is the error a login refused by the server's rate limiter
@@ -103,8 +108,8 @@ var ErrTwoFactorLocked = errors.New("two-factor authentication locked after too 
 //
 // An Uptime Kuma 3.x server allows three logins per ten seconds per client
 // address and ten of any other authentication request per minute, and answers
-// the ones beyond that with a Retry-After. A 2.x server, see ErrRateLimited,
-// states no wait.
+// the ones beyond that with a Retry-After. It limits nothing when it runs in
+// development mode. A 2.x server, see ErrRateLimited, states no wait.
 type RateLimitedError struct {
 	// RetryAfter is how long the server asked the client to wait before the
 	// next attempt, or zero where it did not say.
@@ -145,7 +150,8 @@ const (
 	betterAuthCodeInvalidCredentials = "INVALID_USERNAME_OR_PASSWORD"
 	betterAuthCodeInvalidCode        = "INVALID_CODE"
 	betterAuthCodeInvalidTwoFactor   = "INVALID_TWO_FACTOR_COOKIE"
-	betterAuthCodeTooManyAttempts    = "TOO_MANY_ATTEMPTS"
+	betterAuthCodeTooManyAttempts    = "TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE"
+	betterAuthCodeAccountLocked      = "ACCOUNT_TEMPORARILY_LOCKED"
 	betterAuthCodeBannedUser         = "BANNED_USER"
 )
 
@@ -584,13 +590,17 @@ func (a *betterAuthClient) do(ctx context.Context, method string, path string, b
 // what a proxy in front of the server, or a pinned scheme the server does not
 // speak, produces, and is reported with the status alone.
 func betterAuthStatusError(path string, resp *http.Response, data []byte) error {
-	if resp.StatusCode == http.StatusTooManyRequests {
+	var body betterAuthError
+
+	decoded := isJSON(resp.Header.Get("Content-Type")) && json.Unmarshal(data, &body) == nil
+
+	// A locked account is refused with the rate limiter's status, so its code
+	// has to be read first.
+	if resp.StatusCode == http.StatusTooManyRequests && body.Code != betterAuthCodeAccountLocked {
 		return &RateLimitedError{RetryAfter: retryAfter(resp.Header)}
 	}
 
-	var body betterAuthError
-
-	if !isJSON(resp.Header.Get("Content-Type")) || json.Unmarshal(data, &body) != nil {
+	if !decoded {
 		return fmt.Errorf("%s: the server answered with status %d%s", path, resp.StatusCode, bodyExcerpt(data))
 	}
 
@@ -608,7 +618,10 @@ func betterAuthStatusError(path string, resp *http.Response, data []byte) error 
 		)
 
 	case betterAuthCodeTooManyAttempts:
-		return ErrTwoFactorLocked
+		return fmt.Errorf("%w: the server ended this login, start a new one", ErrTwoFactorLocked)
+
+	case betterAuthCodeAccountLocked:
+		return fmt.Errorf("%w: the account is temporarily locked, try again later", ErrTwoFactorLocked)
 
 	case betterAuthCodeBannedUser:
 		return ErrUserInactive

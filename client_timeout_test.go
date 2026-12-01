@@ -619,6 +619,62 @@ func TestNewRejectsUnknownReadyEvent(t *testing.T) {
 	require.Less(t, time.Since(start), time.Second, "New() should not have dialed at all")
 }
 
+// TestNewAPIKeyListReadyEvent covers apiKeyList, which only a 2.x server emits:
+// against a 3.x server New and Resync must not spend the grace period on it,
+// and requiring it fails before the login rather than in the connect timeout.
+func TestNewAPIKeyListReadyEvent(t *testing.T) {
+	t.Run("a 3.x server is not waited for", func(t *testing.T) {
+		// Long enough that waiting it out is unmistakable.
+		const grace = 5 * time.Second
+
+		_, url := newHTTPAuthFake(t)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+
+		start := time.Now()
+
+		client, err := kuma.New(ctx, url, "admin", "admin1", kuma.WithReadyGracePeriod(grace))
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = client.Disconnect() })
+
+		require.Less(t, time.Since(start), grace)
+		require.Empty(t, client.MissingReadyEvents())
+
+		start = time.Now()
+
+		require.NoError(t, client.Resync(ctx))
+		require.Less(t, time.Since(start), grace)
+	})
+
+	t.Run("requiring it from a 3.x server fails before the login", func(t *testing.T) {
+		fake, url := newHTTPAuthFake(t)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		client, err := kuma.New(ctx, url, "admin", "admin1", kuma.WithReadyEvents("monitorList", "apiKeyList"))
+
+		require.ErrorContains(t, err, "not emitted by an Uptime Kuma 3.x server: apiKeyList")
+		require.Nil(t, client)
+		require.Zero(t, fake.loginFrameCount())
+		require.Zero(t, fake.handshakeCount())
+	})
+
+	t.Run("a 2.x server can be required to send it", func(t *testing.T) {
+		_, url := newAuthFake(t)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		client, err := kuma.New(ctx, url, "admin", "admin1", kuma.WithReadyEvents("apiKeyList"))
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = client.Disconnect() })
+	})
+}
+
 // TestNewReadyEventsOption verifies that WithReadyEvents narrows the required
 // ready set: the fake server emits only monitorList, and New() returns as soon
 // as it arrives because monitorList is the sole required event and the grace

@@ -231,6 +231,20 @@ func (s *fakeAckServer) setSignInRateLimited(limited bool) {
 	s.signInRateLimited = limited
 }
 
+// fakeTwoFactorLock is how a 3.x server refuses a one-time code after too many
+// wrong ones.
+type fakeTwoFactorLock struct {
+	status int
+	code   string
+}
+
+func (s *fakeAckServer) setTwoFactorLock(status int, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.twoFactorLock = &fakeTwoFactorLock{status: status, code: code}
+}
+
 func (s *fakeAckServer) setStripCookie(strip bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -438,6 +452,7 @@ func (s *fakeAckServer) serveVerifyTOTP(w http.ResponseWriter, r *http.Request) 
 		_, known = s.twoFactorCookies[pending.Value]
 	}
 
+	lock := s.twoFactorLock
 	rejectCoded := s.rejectCodedLogin
 	accepted := known && !rejectCoded && s.acceptsCodeLocked(body.Code)
 	s.mu.Unlock()
@@ -445,6 +460,10 @@ func (s *fakeAckServer) serveVerifyTOTP(w http.ResponseWriter, r *http.Request) 
 	switch {
 	case !known:
 		betterAuthError(w, "INVALID_TWO_FACTOR_COOKIE", "Invalid two factor cookie")
+
+	case lock != nil:
+		w.WriteHeader(lock.status)
+		_, _ = fmt.Fprintf(w, `{"code":%q,"message":"Too many attempts"}`, lock.code)
 
 	case rejectCoded:
 		betterAuthError(w, "INVALID_USERNAME_OR_PASSWORD", "Invalid username or password")

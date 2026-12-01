@@ -30,9 +30,9 @@ const (
 )
 
 // defaultKumaImage is the Uptime Kuma the tests run against unless
-// UPTIME_KUMA_IMAGE names another one, such as louislam/uptime-kuma:nightly3
-// for the 3.x line.
-const defaultKumaImage = "louislam/uptime-kuma:2.5.6"
+// UPTIME_KUMA_IMAGE names another one, such as
+// louislam/uptime-kuma:3.0.0-beta.3 for the 3.x line.
+const defaultKumaImage = "louislam/uptime-kuma:2.5.12"
 
 // kumaImage returns the repository and tag of the Uptime Kuma image to test
 // against.

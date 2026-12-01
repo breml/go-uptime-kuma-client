@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -152,14 +151,6 @@ func TestAuthenticationAgainstServer(t *testing.T) {
 	// The server checks the current password again for these commands, even
 	// though the connection is already authenticated.
 	secret, err := kuma.Enable2FA(admin, ctx, testPassword)
-	if err != nil && scheme == kuma.AuthSchemeHTTP && strings.Contains(err.Error(), "status 500") {
-		// The 3.0 nightly ships a better-auth that expects a column its own
-		// 2FA migration does not create (better_auth_twoFactor has no
-		// failedVerificationCount), so enabling two-factor authentication
-		// fails on the server. Nothing below can run without it.
-		t.Skipf("the server cannot enable two-factor authentication: %v", err)
-	}
-
 	require.NoError(t, err)
 	require.NotEmpty(t, secret)
 

@@ -115,11 +115,16 @@ var ErrRateLimited = errors.New("too many login attempts, rate limited by the se
 // *SessionTokenFallbackError carrying both errors. Without a username and
 // password a rejected token fails New with ErrInvalidSessionToken.
 //
-// Security: the token is a bearer credential that does not expire. The server
-// invalidates it only when the password changes or the user is deactivated,
-// and it is a stronger credential than the password for an account with
-// two-factor authentication, because it needs no second factor. Store it the
-// way the password would be stored.
+// Security: the token is a bearer credential, and a stronger one than the
+// password for an account with two-factor authentication, because it needs no
+// second factor. Store it the way the password would be stored.
+//
+// On a 2.x server the token does not expire. The server invalidates it only
+// when the password changes or the user is deactivated. On a 3.x server it is
+// the session cookie, which expires after seven days without use and on a
+// password change. The server signs it with a secret, UPTIME_KUMA_AUTH_SECRET
+// or else the authSecret it generated into its database configuration, so
+// changing that secret invalidates every token.
 func WithSessionToken(token string) Option {
 	return func(c *Client) {
 		c.sessionTokenPreset = token
@@ -1107,6 +1112,10 @@ func setupPending(ctx context.Context, setupRequired <-chan struct{}) bool {
 }
 
 // enable2FA asks the server for a new two-factor secret and returns it.
+//
+// The socket commands of this and the other two-factor helpers below
+// (prepare2FA, save2FA, disable2FA and twoFAStatus) exist on 2.x servers only.
+// Against a 3.x server the helpers use better-auth's HTTP endpoints.
 //
 // The server stores the secret right away, before it has been confirmed, and
 // only starts requiring a code once confirm2FA ran. currentPassword is the

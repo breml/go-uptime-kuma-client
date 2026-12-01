@@ -166,6 +166,9 @@ type fakeAckServer struct {
 	// not the code, which the client has to hand over as it is instead of
 	// spending its retry on it.
 	rejectCodedLogin bool
+	// twoFactorLock, when set, refuses every one-time code the way a 3.x
+	// server does after too many wrong ones.
+	twoFactorLock *fakeTwoFactorLock
 	// loginCodes are the one-time codes the logins carried, in order.
 	loginCodes []string
 	// setupRequired answers the connect with a setup event and rejects the
@@ -740,6 +743,7 @@ func (s *fakeAckServer) sendAuthMode(session *fakeSession) {
 func (s *fakeAckServer) sendReadyEvents(session *fakeSession) {
 	s.mu.Lock()
 	optionalSuppressed := s.suppressOptionalLists
+	httpAuth := s.httpAuth
 	s.mu.Unlock()
 
 	events := requiredReadyEvents
@@ -748,6 +752,11 @@ func (s *fakeAckServer) sendReadyEvents(session *fakeSession) {
 	}
 
 	for _, event := range events {
+		// A 3.x server has no such event.
+		if httpAuth && strings.HasPrefix(event, `42["apiKeyList"`) {
+			continue
+		}
+
 		s.sendTo(session, []byte(event))
 	}
 }

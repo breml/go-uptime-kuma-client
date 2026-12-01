@@ -2,6 +2,7 @@ package kuma_test
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -182,6 +183,26 @@ func TestNewHTTPLoginRejections(t *testing.T) {
 			username: "admin", password: "admin1",
 			wantErr: kuma.ErrRateLimited,
 			wantMsg: "retry after 7s",
+		},
+		"too many wrong codes in one login": {
+			prepare: func(fake *fakeAckServer) {
+				fake.setTwoFactorSecret(false)
+				fake.setTwoFactorLock(http.StatusBadRequest, "TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE")
+			},
+			username: "admin", password: "admin1",
+			opts:    []kuma.Option{kuma.WithTOTPSecret(rfc6238Secret)},
+			wantErr: kuma.ErrTwoFactorLocked,
+			wantMsg: "start a new one",
+		},
+		"account locked after too many wrong codes": {
+			prepare: func(fake *fakeAckServer) {
+				fake.setTwoFactorSecret(false)
+				fake.setTwoFactorLock(http.StatusTooManyRequests, "ACCOUNT_TEMPORARILY_LOCKED")
+			},
+			username: "admin", password: "admin1",
+			opts:    []kuma.Option{kuma.WithTOTPSecret(rfc6238Secret)},
+			wantErr: kuma.ErrTwoFactorLocked,
+			wantMsg: "temporarily locked",
 		},
 		"a rejected token without a password": {
 			prepare: func(fake *fakeAckServer) { fake.setRejectToken() },

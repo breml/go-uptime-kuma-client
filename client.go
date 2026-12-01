@@ -225,7 +225,7 @@ var empty = struct{}{}
 // knownReadyEvents lists all initial list events an Uptime Kuma server may emit
 // after login. The subset a given server actually emits depends on its version
 // and on any reverse proxy in front of it (older versions and some proxies never
-// emit certain events, e.g. apiKeyList).
+// emit certain events), see also socketOnlyReadyEvents.
 //
 //nolint:gochecknoglobals // package-level constant list of the known ready events.
 var knownReadyEvents = []string{
@@ -235,6 +235,16 @@ var knownReadyEvents = []string{
 	"maintenanceList",
 	"proxyList",
 	"dockerHostList",
+	"apiKeyList",
+}
+
+// socketOnlyReadyEvents lists the known ready events only a 2.x server emits,
+// see AuthSchemeSocket. A 3.x server returns the API keys in the ack of
+// getAPIKeyList and never emits apiKeyList, so waiting for it there would cost
+// every New the full ready grace period.
+//
+//nolint:gochecknoglobals // package-level constant list of the 2.x-only ready events.
+var socketOnlyReadyEvents = []string{
 	"apiKeyList",
 }
 
@@ -412,7 +422,24 @@ type Client struct {
 // Option is a functional option for configuring a Client.
 type Option func(c *Client)
 
-// WithAutosetup enables automatic server setup during client connection.
+// WithAutosetup enables automatic server setup during client connection. It
+// creates the first user with the username and password given to New.
+//
+// An Uptime Kuma 3.x server accepts the setup only for ten minutes after it
+// first checked whether one is needed, which the first connection makes it do.
+// After that it refuses the setup until it is restarted and no longer asks for
+// one, although it has no user. New then fails as it does for wrong
+// credentials, with ErrInvalidCredentials.
+//
+// A 3.x server also refuses a first password found in a data breach, unless
+// the check is turned off on the server with
+// UPTIME_KUMA_DISABLE_LEAK_PWD_CHECK=1 or --disable-leak-pwd-check. Since
+// 3.0.0-beta.2 the setup goes ahead if the server cannot reach the service
+// behind the check.
+//
+// The alternative on 3.x is to have the server create the first user when it
+// starts, from UK_INITIAL_ADMIN_USERNAME and UK_INITIAL_ADMIN_PASSWORD in its
+// environment. No setup is needed then, and New takes those credentials.
 func WithAutosetup() Option {
 	return func(c *Client) {
 		c.autosetup = true
@@ -488,7 +515,10 @@ func WithOperationTimeout(timeout time.Duration) Option {
 // trustworthy.
 //
 // New rejects an event that is not one of the known ready events, rather than
-// waiting out the connect timeout for something the server never emits.
+// waiting out the connect timeout for something the server never emits. For
+// the same reason it rejects apiKeyList against an Uptime Kuma 3.x server,
+// which no longer emits it; without WithReadyEvents, New does not wait for it
+// there.
 func WithReadyEvents(events ...string) Option {
 	return func(c *Client) {
 		c.readyEvents = slices.Clone(events)
@@ -786,6 +816,14 @@ func New(ctx context.Context, baseURL string, username string, password string, 
 	err = c.settleAuthScheme(ctxWithConnectTimeout, creds)
 	if err != nil {
 		return nil, err
+	}
+
+	unsupported := c.unsupportedReadyEvents()
+	if len(unsupported) > 0 {
+		return nil, fmt.Errorf(
+			"ready events: not emitted by an Uptime Kuma 3.x server: %s",
+			strings.Join(unsupported, ", "),
+		)
 	}
 
 	// A 3.x server is logged in to before the connection is made, because it
@@ -1133,7 +1171,8 @@ func (c *Client) ServerVersion() string {
 // keys) is empty in the local cache for a reason the getters cannot tell apart
 // from a genuinely empty server, so a caller that depends on one of them can
 // check here — or require the event with WithReadyEvents and have New fail
-// instead.
+// instead. Against an Uptime Kuma 3.x server apiKeyList is never among them,
+// because New does not wait for it there, see WithReadyEvents.
 func (c *Client) MissingReadyEvents() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1461,8 +1500,9 @@ func (c *Client) setSessionTokenRejected() {
 // splitReadyEvents returns the update events that carry the lists the local
 // state cache is built from, as two sets to strike them off as they arrive:
 // the events the client waits for (its configured readyEvents) and the
-// best-effort rest, which are cached when they arrive but never block. The
-// server sends them after a login, which is what New waits for and what Resync
+// best-effort rest, which are cached when they arrive but never block. Events
+// the server line never emits are in neither, see emitsReadyEvent. The server
+// sends them after a login, which is what New waits for and what Resync
 // repeats.
 func (c *Client) splitReadyEvents() (required map[string]struct{}, optional map[string]struct{}) {
 	required = make(map[string]struct{}, len(c.readyEvents))
@@ -1473,7 +1513,7 @@ func (c *Client) splitReadyEvents() (required map[string]struct{}, optional map[
 	optional = make(map[string]struct{}, len(knownReadyEvents))
 
 	for _, event := range knownReadyEvents {
-		if _, isRequired := required[event]; !isRequired {
+		if _, isRequired := required[event]; !isRequired && c.emitsReadyEvent(event) {
 			optional[event] = empty
 		}
 	}
@@ -1493,6 +1533,29 @@ func (c *Client) resyncReadyEvents() (required map[string]struct{}, optional map
 	}
 
 	return required, optional
+}
+
+// emitsReadyEvent reports whether a server of the line the client talks to
+// emits the known ready event at all, see socketOnlyReadyEvents. The auth
+// scheme has to be settled.
+func (c *Client) emitsReadyEvent(event string) bool {
+	return c.scheme != AuthSchemeHTTP || !slices.Contains(socketOnlyReadyEvents, event)
+}
+
+// unsupportedReadyEvents returns the configured readyEvents the server never
+// emits, see emitsReadyEvent, sorted.
+func (c *Client) unsupportedReadyEvents() []string {
+	unsupported := make([]string, 0, len(c.readyEvents))
+
+	for _, event := range c.readyEvents {
+		if !c.emitsReadyEvent(event) {
+			unsupported = append(unsupported, event)
+		}
+	}
+
+	slices.Sort(unsupported)
+
+	return unsupported
 }
 
 // unknownReadyEvents returns the events that are not among knownReadyEvents,
