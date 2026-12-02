@@ -782,6 +782,72 @@ func TestNotificationCRUD(t *testing.T) {
 			},
 		},
 		{
+			name:         "Microsoft Graph",
+			expectedType: "MicrosoftGraph",
+			requires3x:   true,
+			create: notification.MicrosoftGraph{
+				Base: notification.Base{
+					ApplyExisting: false,
+					IsDefault:     false,
+					IsActive:      true,
+					Name:          "Test Microsoft Graph Created",
+				},
+				MicrosoftGraphDetails: notification.MicrosoftGraphDetails{
+					TenantID:      "contoso.onmicrosoft.com",
+					ClientID:      "00000000-0000-0000-0000-000000000001",
+					ClientSecret:  "test-secret",
+					Mailbox:       "alerts@contoso.com",
+					To:            new("ops@contoso.com,dev@contoso.com"),
+					CC:            new("lead@contoso.com"),
+					CustomSubject: new("{{ monitorJSON['name'] }} is {{ status }}"),
+					CustomBody:    new("<p>{{ msg }}</p>"),
+					HTMLBody:      new(true),
+				},
+			},
+			updateFunc: func(n notification.Notification) {
+				msGraph, ok := n.(*notification.MicrosoftGraph)
+				if !ok {
+					panic("failed to assert Microsoft Graph notification")
+				}
+
+				msGraph.Name = "Test Microsoft Graph Updated"
+				msGraph.ClientSecret = "updated-secret"
+				msGraph.To = nil
+				msGraph.CC = nil
+				msGraph.BCC = new("audit@contoso.com")
+				msGraph.CustomSubject = nil
+				msGraph.CustomBody = nil
+				msGraph.HTMLBody = new(false)
+			},
+			verifyCreatedFunc: func(t *testing.T, actual notification.Notification, expected notification.Notification, id int64) {
+				t.Helper()
+				exp, ok := expected.(notification.MicrosoftGraph)
+				require.True(t, ok)
+				var msGraph notification.MicrosoftGraph
+				err := actual.As(&msGraph)
+				require.NoError(t, err)
+				exp.ID = id
+				exp.UserID = msGraph.UserID
+				require.EqualExportedValues(t, exp, msGraph)
+			},
+			createTypedFunc: func(t *testing.T, base notification.Notification) notification.Notification {
+				t.Helper()
+				var msGraph notification.MicrosoftGraph
+				err := base.As(&msGraph)
+				require.NoError(t, err)
+				return &msGraph
+			},
+			verifyUpdatedFunc: func(t *testing.T, actual notification.Notification, expected notification.Notification) {
+				t.Helper()
+				exp, ok := expected.(*notification.MicrosoftGraph)
+				require.True(t, ok)
+				var msGraph notification.MicrosoftGraph
+				err := actual.As(&msGraph)
+				require.NoError(t, err)
+				require.EqualExportedValues(t, *exp, msGraph)
+			},
+		},
+		{
 			name:         "Discord",
 			expectedType: "discord",
 			create: notification.Discord{
