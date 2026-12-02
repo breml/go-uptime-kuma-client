@@ -110,4 +110,5 @@ func TestNotificationKwtSMS_String(t *testing.T) {
 	str := kwtsms.String()
 	require.Contains(t, str, "type: kwtsms")
 	require.Contains(t, str, "96598765432")
+	require.NotContains(t, str, "secret")
 }

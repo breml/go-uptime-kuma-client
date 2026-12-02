@@ -52,9 +52,15 @@ func (KwtSMSDetails) Type() string {
 	return "kwtsms"
 }
 
-// String returns a string representation of the kwtSMS notification.
+// String returns a string representation of the kwtSMS notification with the
+// password masked.
 func (k KwtSMS) String() string {
-	return fmt.Sprintf("%s, %s", formatNotification(k.Base, false), formatNotification(k.KwtSMSDetails, true))
+	masked := k.KwtSMSDetails
+	if masked.Password != "" {
+		masked.Password = "***"
+	}
+
+	return fmt.Sprintf("%s, %s", formatNotification(k.Base, false), formatNotification(masked, true))
 }
 
 // UnmarshalJSON unmarshals JSON data into a kwtSMS notification.
