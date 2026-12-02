@@ -723,6 +723,65 @@ func TestNotificationCRUD(t *testing.T) {
 			},
 		},
 		{
+			name:         "kwtSMS",
+			expectedType: "kwtsms",
+			requires3x:   true,
+			create: notification.KwtSMS{
+				Base: notification.Base{
+					ApplyExisting: false,
+					IsDefault:     false,
+					IsActive:      true,
+					Name:          "Test kwtSMS Created",
+				},
+				KwtSMSDetails: notification.KwtSMSDetails{
+					Username: "api-user",
+					Password: "test-password",
+					ToNumber: "96598765432,96512345678",
+					SenderID: new("MY-SENDER"),
+					TestMode: new(true),
+				},
+			},
+			updateFunc: func(n notification.Notification) {
+				kwtsms, ok := n.(*notification.KwtSMS)
+				if !ok {
+					panic("failed to assert kwtSMS notification")
+				}
+
+				kwtsms.Name = "Test kwtSMS Updated"
+				kwtsms.Password = "updated-password"
+				kwtsms.ToNumber = "96511111111"
+				kwtsms.SenderID = nil
+				kwtsms.TestMode = new(false)
+			},
+			verifyCreatedFunc: func(t *testing.T, actual notification.Notification, expected notification.Notification, id int64) {
+				t.Helper()
+				exp, ok := expected.(notification.KwtSMS)
+				require.True(t, ok)
+				var kwtsms notification.KwtSMS
+				err := actual.As(&kwtsms)
+				require.NoError(t, err)
+				exp.ID = id
+				exp.UserID = kwtsms.UserID
+				require.EqualExportedValues(t, exp, kwtsms)
+			},
+			createTypedFunc: func(t *testing.T, base notification.Notification) notification.Notification {
+				t.Helper()
+				var kwtsms notification.KwtSMS
+				err := base.As(&kwtsms)
+				require.NoError(t, err)
+				return &kwtsms
+			},
+			verifyUpdatedFunc: func(t *testing.T, actual notification.Notification, expected notification.Notification) {
+				t.Helper()
+				exp, ok := expected.(*notification.KwtSMS)
+				require.True(t, ok)
+				var kwtsms notification.KwtSMS
+				err := actual.As(&kwtsms)
+				require.NoError(t, err)
+				require.EqualExportedValues(t, *exp, kwtsms)
+			},
+		},
+		{
 			name:         "Discord",
 			expectedType: "discord",
 			create: notification.Discord{
