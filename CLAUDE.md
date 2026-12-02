@@ -24,7 +24,7 @@ repository.
 This is a Go client library for the Uptime Kuma API using Socket.IO for
 real-time communication.
 
-**Client Design (client.go:52-60)**:
+**Client Design (`Client` in `client.go`)**:
 
 - `Client` struct wraps a Socket.IO client connection
 - Maintains local state cache for monitors and notifications
@@ -134,7 +134,18 @@ operations concurrently over a single client):
 
 - Server expects `map[string]bool` format for notification IDs
 - Client uses `[]int64` for NotificationIDs field
-- Conversion happens in monitor CRUD operations (monitor.go:71-75, 98-102)
+- Conversion happens in `CreateMonitor` and `UpdateMonitor` (`monitor.go`)
+
+### Review Rules (`ocr`)
+
+- `.opencodereview/rule.json` maps paths to the checklists in
+  `.opencodereview/rules/*.md` that `ocr` hands to the reviewer; the first
+  matching entry wins.
+- When an invariant in this file, a pinned Uptime Kuma image or a file named in
+  the rules changes, update the matching rule file with it.
+- After renaming or adding a rule file, check the mapping with
+  `ocr rules check <path>`: a rule file `ocr` cannot read only warns on stderr,
+  and the path then silently gets the built-in rule alone.
 
 ### Integration Tests
 

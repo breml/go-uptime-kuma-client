@@ -24,5 +24,5 @@
 
 ## Tools & Dependencies
 
-- **Go**: Version 1.24
+- **Go**: see the `go` directive in `go.mod`
 - **Task**: Task runner for build commands (Taskfile.yml)

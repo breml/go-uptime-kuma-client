@@ -1,0 +1,66 @@
+{
+  "include": [
+    "**/*_test.go",
+    "**/*.md"
+  ],
+  "exclude": [
+    ".scratch/**",
+    "bin/**",
+    ".claude/**",
+    ".idea/**",
+    ".vscode/**",
+    "coverage.out",
+    "go.sum"
+  ],
+  "rules": [
+    {
+      "path": "notification/**/*_test.go",
+      "merge_system_rule": true,
+      "rule": ".opencodereview/rules/notification-tests.md"
+    },
+    {
+      "path": "notification/**/*.go",
+      "merge_system_rule": true,
+      "rule": ".opencodereview/rules/notification.md"
+    },
+    {
+      "path": "monitor/**/*_test.go",
+      "merge_system_rule": true,
+      "rule": ".opencodereview/rules/monitor-tests.md"
+    },
+    {
+      "path": "monitor/**/*.go",
+      "merge_system_rule": true,
+      "rule": ".opencodereview/rules/monitor.md"
+    },
+    {
+      "path": "{maintenance,tag,statuspage,proxy,settings,ids,dockerhost}/**/*_test.go",
+      "merge_system_rule": true,
+      "rule": ".opencodereview/rules/entity-tests.md"
+    },
+    {
+      "path": "maintenance/**/*.go",
+      "merge_system_rule": true,
+      "rule": ".opencodereview/rules/maintenance.md"
+    },
+    {
+      "path": "{tag,statuspage,proxy,settings,ids,dockerhost}/**/*.go",
+      "merge_system_rule": true,
+      "rule": ".opencodereview/rules/entity.md"
+    },
+    {
+      "path": "*_test.go",
+      "merge_system_rule": true,
+      "rule": ".opencodereview/rules/client-tests.md"
+    },
+    {
+      "path": "*.go",
+      "merge_system_rule": true,
+      "rule": ".opencodereview/rules/client.md"
+    },
+    {
+      "path": "**/*.md",
+      "rule": ".opencodereview/rules/docs.md"
+    }
+  ]
+}
