@@ -30,6 +30,7 @@ type notificationTestCase struct {
 	verifyCreatedFunc func(t *testing.T, actual notification.Notification, expected notification.Notification, id int64) // Function to verify created notification
 	createTypedFunc   func(t *testing.T, base notification.Notification) notification.Notification                       // Function to create typed notification
 	verifyUpdatedFunc func(t *testing.T, actual notification.Notification, expected notification.Notification)           // Function to verify updated notification
+	requires3x        bool                                                                                               // Provider exists on an Uptime Kuma 3.x server only
 }
 
 func TestNotificationCRUD(t *testing.T) {
@@ -660,6 +661,65 @@ func TestNotificationCRUD(t *testing.T) {
 				err := actual.As(&ha)
 				require.NoError(t, err)
 				require.EqualExportedValues(t, *exp, ha)
+			},
+		},
+		{
+			name:         "Indigo",
+			expectedType: "Indigo",
+			requires3x:   true,
+			create: notification.Indigo{
+				Base: notification.Base{
+					ApplyExisting: false,
+					IsDefault:     false,
+					IsActive:      true,
+					Name:          "Test Indigo Created",
+				},
+				IndigoDetails: notification.IndigoDetails{
+					URL:            "https://home.indigodomo.net",
+					APIKey:         "test-api-key",
+					IgnoreTLSError: new(true),
+					VariableID:     new(int64(123456)),
+					ActionGroupID:  new(int64(654321)),
+				},
+			},
+			updateFunc: func(n notification.Notification) {
+				indigo, ok := n.(*notification.Indigo)
+				if !ok {
+					panic("failed to assert Indigo notification")
+				}
+
+				indigo.Name = "Test Indigo Updated"
+				indigo.URL = "https://192.168.1.10:8176"
+				indigo.APIKey = "updated-api-key"
+				indigo.IgnoreTLSError = nil
+				indigo.VariableID = nil
+			},
+			verifyCreatedFunc: func(t *testing.T, actual notification.Notification, expected notification.Notification, id int64) {
+				t.Helper()
+				exp, ok := expected.(notification.Indigo)
+				require.True(t, ok)
+				var indigo notification.Indigo
+				err := actual.As(&indigo)
+				require.NoError(t, err)
+				exp.ID = id
+				exp.UserID = indigo.UserID
+				require.EqualExportedValues(t, exp, indigo)
+			},
+			createTypedFunc: func(t *testing.T, base notification.Notification) notification.Notification {
+				t.Helper()
+				var indigo notification.Indigo
+				err := base.As(&indigo)
+				require.NoError(t, err)
+				return &indigo
+			},
+			verifyUpdatedFunc: func(t *testing.T, actual notification.Notification, expected notification.Notification) {
+				t.Helper()
+				exp, ok := expected.(*notification.Indigo)
+				require.True(t, ok)
+				var indigo notification.Indigo
+				err := actual.As(&indigo)
+				require.NoError(t, err)
+				require.EqualExportedValues(t, *exp, indigo)
 			},
 		},
 		{
@@ -5753,6 +5813,10 @@ func TestNotificationCRUD(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.requires3x && client.AuthScheme() != kuma.AuthSchemeHTTP {
+				t.Skipf("provider %q requires Uptime Kuma 3.x", tc.expectedType)
+			}
+
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 
