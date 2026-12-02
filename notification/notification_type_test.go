@@ -29,9 +29,10 @@ import (
 // transitively, Base and Generic report a type read from the notification
 // itself and have none to check.
 func TestTypeMatchesUpstreamProviderName(t *testing.T) {
-	// Provider names of Uptime Kuma 2.5.5 plus the 3.0 providers (Indigo, kwtsms), the
-	// `name` field of every class in server/notification-providers/*.js, minus
-	// the providers this package has not implemented yet. Regenerate after an upstream bump by running the
+	// Provider names of Uptime Kuma 2.5.5 plus the 3.0 providers (Indigo, kwtsms,
+	// MicrosoftGraph), the `name` field of every class in
+	// server/notification-providers/*.js, minus the providers this package has
+	// not implemented yet. Regenerate after an upstream bump by running the
 	// following in a checkout of Uptime Kuma:
 	//
 	//	grep -hoP '^\s*name = "\K[^"]+' server/notification-providers/*.js | sort -f
@@ -86,6 +87,7 @@ func TestTypeMatchesUpstreamProviderName(t *testing.T) {
 		"matrix",
 		"mattermost",
 		"max",
+		"MicrosoftGraph",
 		"Milky",
 		"nextcloudtalk",
 		"nostr",
