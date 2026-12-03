@@ -59,6 +59,16 @@
       "rule": ".opencodereview/rules/client.md"
     },
     {
+      "path": "**/*.go",
+      "merge_system_rule": true,
+      "rule": ".opencodereview/rules/fallback-go.md"
+    },
+    {
+      "path": "{.github/workflows/*.yml,Taskfile.yml,.opencodereview/rule.json}",
+      "merge_system_rule": true,
+      "rule": ".opencodereview/rules/repo-config.md"
+    },
+    {
       "path": "**/*.md",
       "rule": ".opencodereview/rules/docs.md"
     }

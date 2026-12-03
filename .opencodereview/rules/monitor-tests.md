@@ -15,6 +15,8 @@ verify; list it as an open question instead.
   2be6ccc).
 - [medium] Fields whose shape differs between Uptime Kuma 2.x and 3.x (moved
   into `config`, renamed, new) are covered on both shapes.
+- [medium] For a new or changed secret field, a `String()` test asserts it is
+  redacted as `"***"` (see `monitor/monitor_sftp_test.go`).
 - [low] An `UnmarshalJSON` with logic beyond decoding `Base` and the details
   has its error path covered.
 - [low] Table-driven style consistent with the sibling `monitor_*_test.go`

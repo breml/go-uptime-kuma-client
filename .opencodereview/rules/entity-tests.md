@@ -12,7 +12,10 @@ verify; list it as an open question instead.
 - [medium] Empty or missing fields are covered; null versus absent is pinned
   where the server distinguishes them.
 - [medium] maintenance: dates are covered with and without an offset (the UI
-  stores some without one), across timezones and DST boundaries, and a form
-  the package cannot read is pinned to fail rather than to decode wrongly.
+  stores some without one) and in the form MariaDB returns
+  (`2006-01-02 15:04:05`), and a form the package cannot read is pinned to fail
+  rather than to decode wrongly.
+  Timezone and DST cases are asked for only when the change touches timezone
+  conversion (`In`, `NewFloatingDateTime`).
 - [medium] Shapes that differ between Uptime Kuma 2.x and 3.x are covered on
   both.
