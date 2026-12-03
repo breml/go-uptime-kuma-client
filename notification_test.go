@@ -848,6 +848,60 @@ func TestNotificationCRUD(t *testing.T) {
 			},
 		},
 		{
+			name:         "OpsiMate",
+			expectedType: "OpsiMate",
+			requires3x:   true,
+			create: notification.OpsiMate{
+				Base: notification.Base{
+					ApplyExisting: false,
+					IsDefault:     false,
+					IsActive:      true,
+					Name:          "Test OpsiMate Created",
+				},
+				OpsiMateDetails: notification.OpsiMateDetails{
+					URL:      "https://opsimate.example.com:3001",
+					APIToken: "test-token",
+				},
+			},
+			updateFunc: func(n notification.Notification) {
+				opsimate, ok := n.(*notification.OpsiMate)
+				if !ok {
+					panic("failed to assert OpsiMate notification")
+				}
+
+				opsimate.Name = "Test OpsiMate Updated"
+				opsimate.URL = "https://opsimate.example.org/"
+				opsimate.APIToken = "updated-token"
+			},
+			verifyCreatedFunc: func(t *testing.T, actual notification.Notification, expected notification.Notification, id int64) {
+				t.Helper()
+				exp, ok := expected.(notification.OpsiMate)
+				require.True(t, ok)
+				var opsimate notification.OpsiMate
+				err := actual.As(&opsimate)
+				require.NoError(t, err)
+				exp.ID = id
+				exp.UserID = opsimate.UserID
+				require.EqualExportedValues(t, exp, opsimate)
+			},
+			createTypedFunc: func(t *testing.T, base notification.Notification) notification.Notification {
+				t.Helper()
+				var opsimate notification.OpsiMate
+				err := base.As(&opsimate)
+				require.NoError(t, err)
+				return &opsimate
+			},
+			verifyUpdatedFunc: func(t *testing.T, actual notification.Notification, expected notification.Notification) {
+				t.Helper()
+				exp, ok := expected.(*notification.OpsiMate)
+				require.True(t, ok)
+				var opsimate notification.OpsiMate
+				err := actual.As(&opsimate)
+				require.NoError(t, err)
+				require.EqualExportedValues(t, *exp, opsimate)
+			},
+		},
+		{
 			name:         "Discord",
 			expectedType: "discord",
 			create: notification.Discord{
