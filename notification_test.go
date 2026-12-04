@@ -848,6 +848,60 @@ func TestNotificationCRUD(t *testing.T) {
 			},
 		},
 		{
+			name:         "Trigv",
+			expectedType: "trigv",
+			requires3x:   true,
+			create: notification.Trigv{
+				Base: notification.Base{
+					ApplyExisting: false,
+					IsDefault:     false,
+					IsActive:      true,
+					Name:          "Test Trigv Created",
+				},
+				TrigvDetails: notification.TrigvDetails{
+					APIKey:  "test-api-key",
+					Channel: new("alerts"),
+				},
+			},
+			updateFunc: func(n notification.Notification) {
+				trigv, ok := n.(*notification.Trigv)
+				if !ok {
+					panic("failed to assert Trigv notification")
+				}
+
+				trigv.Name = "Test Trigv Updated"
+				trigv.APIKey = "updated-api-key"
+				trigv.Channel = nil
+			},
+			verifyCreatedFunc: func(t *testing.T, actual notification.Notification, expected notification.Notification, id int64) {
+				t.Helper()
+				exp, ok := expected.(notification.Trigv)
+				require.True(t, ok)
+				var trigv notification.Trigv
+				err := actual.As(&trigv)
+				require.NoError(t, err)
+				exp.ID = id
+				exp.UserID = trigv.UserID
+				require.EqualExportedValues(t, exp, trigv)
+			},
+			createTypedFunc: func(t *testing.T, base notification.Notification) notification.Notification {
+				t.Helper()
+				var trigv notification.Trigv
+				err := base.As(&trigv)
+				require.NoError(t, err)
+				return &trigv
+			},
+			verifyUpdatedFunc: func(t *testing.T, actual notification.Notification, expected notification.Notification) {
+				t.Helper()
+				exp, ok := expected.(*notification.Trigv)
+				require.True(t, ok)
+				var trigv notification.Trigv
+				err := actual.As(&trigv)
+				require.NoError(t, err)
+				require.EqualExportedValues(t, *exp, trigv)
+			},
+		},
+		{
 			name:         "OpsiMate",
 			expectedType: "OpsiMate",
 			requires3x:   true,

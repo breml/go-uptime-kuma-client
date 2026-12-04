@@ -30,7 +30,7 @@ import (
 // itself and have none to check.
 func TestTypeMatchesUpstreamProviderName(t *testing.T) {
 	// Provider names of Uptime Kuma 2.5.5 plus the 3.0 providers (Indigo, kwtsms,
-	// MicrosoftGraph, OpsiMate), the `name` field of every class in
+	// MicrosoftGraph, OpsiMate, trigv), the `name` field of every class in
 	// server/notification-providers/*.js, minus the providers this package has
 	// not implemented yet. Regenerate after an upstream bump by running the
 	// following in a checkout of Uptime Kuma:
@@ -141,6 +141,7 @@ func TestTypeMatchesUpstreamProviderName(t *testing.T) {
 		"telnyx",
 		"Teltonika",
 		"threema",
+		"trigv",
 		"TurboSMTP",
 		"twilio",
 		"VK",
