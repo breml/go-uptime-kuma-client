@@ -3,6 +3,7 @@ package kuma
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/breml/go-uptime-kuma-client/tag"
 )
@@ -62,44 +63,88 @@ func (c *Client) CreateTag(ctx context.Context, t tag.Tag) (int64, error) {
 	return createdTag.ID, nil
 }
 
-// UpdateTag updates an existing tag.
+// UpdateTag updates an existing tag and the name and color of its associations
+// in the cached monitors.
+//
+// Like the monitor-tag commands, UpdateTag and DeleteTag hold the shared side
+// of the monitorList lock while they change the cached monitors, see
+// sharedListUpdateEvents, so that a monitor list read before the change cannot
+// replace the cache after it.
 func (c *Client) UpdateTag(ctx context.Context, t tag.Tag) error {
 	tagData, err := structToMap(t)
 	if err != nil {
 		return fmt.Errorf("update tag: %w", err)
 	}
 
-	_, err = c.syncEmit(ctx, "editTag", tagData)
+	unlock, err := c.lockList(ctx, "updateMonitorIntoList")
 	if err != nil {
 		return fmt.Errorf("update tag %d: %w", t.ID, err)
+	}
+	defer unlock()
+
+	response, err := c.syncEmit(ctx, "editTag", tagData)
+	if err != nil {
+		return fmt.Errorf("update tag %d: %w", t.ID, err)
+	}
+
+	updated := t
+	if response.Tag != nil {
+		err = convertToStruct(response.Tag, &updated)
+		if err != nil {
+			return fmt.Errorf("update tag %d: %w", t.ID, err)
+		}
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// GetMonitorTags hands out the cached slices, so they are replaced rather
+	// than changed in place.
+	for i := range c.state.monitors {
+		tags := c.state.monitors[i].Tags
+		if !slices.ContainsFunc(tags, func(mt tag.MonitorTag) bool { return mt.TagID == t.ID }) {
+			continue
+		}
+
+		tags = slices.Clone(tags)
+		for j := range tags {
+			if tags[j].TagID == t.ID {
+				tags[j].Name = updated.Name
+				tags[j].Color = updated.Color
+			}
+		}
+
+		c.state.monitors[i].Tags = tags
 	}
 
 	return nil
 }
 
-// DeleteTag deletes a tag by ID.
-// This also removes all monitor-tag associations for this tag via cascade delete.
+// DeleteTag deletes a tag by ID and removes it from the cached monitors.
+// The server removes all monitor-tag associations for this tag via cascade
+// delete, but sends no update event for them. It holds the shared side of the
+// monitorList lock like UpdateTag.
 func (c *Client) DeleteTag(ctx context.Context, tagID int64) error {
-	_, err := c.syncEmit(ctx, "deleteTag", tagID)
+	unlock, err := c.lockList(ctx, "updateMonitorIntoList")
+	if err != nil {
+		return fmt.Errorf("delete tag %d: %w", tagID, err)
+	}
+	defer unlock()
+
+	_, err = c.syncEmit(ctx, "deleteTag", tagID)
 	if err != nil {
 		return fmt.Errorf("delete tag %d: %w", tagID, err)
 	}
 
-	// Manually remove this tag from all monitors in the cache
-	// The server removes all monitor-tag associations when a tag is deleted
 	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	for i := range c.state.monitors {
-		filteredTags := make([]tag.MonitorTag, 0, len(c.state.monitors[i].Tags))
-		for _, t := range c.state.monitors[i].Tags {
-			if t.TagID != tagID {
-				filteredTags = append(filteredTags, t)
-			}
-		}
-
-		c.state.monitors[i].Tags = filteredTags
+		c.state.monitors[i].Tags = slices.DeleteFunc(
+			slices.Clone(c.state.monitors[i].Tags),
+			func(t tag.MonitorTag) bool { return t.TagID == tagID },
+		)
 	}
-
-	c.mu.Unlock()
 
 	return nil
 }

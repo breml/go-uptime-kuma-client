@@ -272,6 +272,39 @@ func TestClient_MonitorTagAssociations(t *testing.T) {
 		require.Equal(t, monitorID1, monitors[0])
 	})
 
+	t.Run("update_tag_renames_monitor_tags", func(t *testing.T) {
+		err := client.UpdateTag(ctx, tag.Tag{ID: tag3ID, Name: "Owner", Color: "#00FFFF"})
+		require.NoError(t, err)
+
+		tags, err := client.GetMonitorTags(ctx, monitorID1)
+		require.NoError(t, err)
+
+		found := false
+		for _, mt := range tags {
+			switch mt.TagID {
+			case tag3ID:
+				require.Equal(t, "Owner", mt.Name)
+				require.Equal(t, "#00FFFF", mt.Color)
+				require.Empty(t, mt.Value)
+				found = true
+
+			case tag1ID:
+				require.Equal(t, "Environment", mt.Name)
+				require.Equal(t, "#FF0000", mt.Color)
+
+			case tag2ID:
+				require.Equal(t, "Priority", mt.Name)
+				require.Equal(t, "#00FF00", mt.Color)
+				require.Equal(t, "critical", mt.Value)
+
+			default:
+				require.Failf(t, "unexpected tag on monitor1", "tag %d", mt.TagID)
+			}
+		}
+
+		require.True(t, found, "renamed tag not found on monitor1")
+	})
+
 	t.Run("delete_specific_tag_value", func(t *testing.T) {
 		// Delete one specific Environment tag value (staging)
 		err := client.DeleteMonitorTagWithValue(ctx, tag1ID, monitorID1, "staging")
