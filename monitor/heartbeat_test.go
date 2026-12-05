@@ -1,0 +1,148 @@
+package monitor_test
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/breml/go-uptime-kuma-client/monitor"
+)
+
+func TestHeartbeatStatusString(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "down", monitor.HeartbeatDown.String())
+	require.Equal(t, "up", monitor.HeartbeatUp.String())
+	require.Equal(t, "pending", monitor.HeartbeatPending.String())
+	require.Equal(t, "maintenance", monitor.HeartbeatMaintenance.String())
+	require.Equal(t, "unknown(9)", monitor.HeartbeatStatus(9).String())
+}
+
+func TestHeartbeatUnmarshal(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		data string
+		want monitor.Heartbeat
+	}{
+		{
+			name: "raw row",
+			data: `{"id":1,"monitor_id":3,"status":1,"msg":"OK","time":"2026-12-05 10:00:00.123",` +
+				`"ping":12,"important":1,"duration":20,"down_count":0,"end_time":null,"retries":0,"response":null}`,
+			want: monitor.Heartbeat{
+				MonitorID: 3,
+				Status:    monitor.HeartbeatUp,
+				Time:      time.Date(2026, 12, 5, 10, 0, 0, 123000000, time.UTC),
+				Msg:       "OK",
+				Ping:      new(float64(12)),
+				Important: true,
+				Duration:  20 * time.Second,
+			},
+		},
+		{
+			name: "serialized",
+			data: `{"monitorID":3,"status":0,"time":"2026-12-05 10:00:00","msg":"down","ping":null,` +
+				`"important":0,"duration":0,"retries":4,"response":null}`,
+			want: monitor.Heartbeat{
+				MonitorID: 3,
+				Status:    monitor.HeartbeatDown,
+				Time:      time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+				Msg:       "down",
+				Retries:   4,
+			},
+		},
+		{
+			name: "ISO 8601 time and boolean important",
+			data: `{"monitorID":3,"status":2,"time":"2026-12-05T11:00:00.250+01:00","important":true}`,
+			want: monitor.Heartbeat{
+				MonitorID: 3,
+				Status:    monitor.HeartbeatPending,
+				Time:      time.Date(2026, 12, 5, 10, 0, 0, 250000000, time.UTC),
+				Important: true,
+			},
+		},
+		{
+			name: "null fields",
+			data: `{"monitorID":3,"status":3,"time":"2026-12-05 10:00:00","msg":null,"important":null,` +
+				`"duration":null,"retries":null}`,
+			want: monitor.Heartbeat{
+				MonitorID: 3,
+				Status:    monitor.HeartbeatMaintenance,
+				Time:      time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var beat monitor.Heartbeat
+
+			err := json.Unmarshal([]byte(tc.data), &beat)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, beat)
+			require.Equal(t, time.UTC, beat.Time.Location())
+		})
+	}
+}
+
+func TestHeartbeatUnmarshalErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		data string
+		want string
+	}{
+		{"time", `{"monitorID":3,"status":1,"time":"yesterday"}`, `unsupported time "yesterday"`},
+		{
+			"important",
+			`{"monitorID":3,"status":1,"time":"2026-12-05 10:00:00","important":2}`,
+			"unsupported important 2",
+		},
+		{"missing status", `{"monitorID":3,"time":"2026-12-05 10:00:00"}`, "missing status"},
+		{"null status", `{"monitorID":3,"status":null,"time":"2026-12-05 10:00:00"}`, "missing status"},
+		{"missing monitor ID", `{"status":1,"time":"2026-12-05 10:00:00"}`, "missing monitor ID"},
+		{"missing time", `{"monitorID":3,"status":1}`, "missing time"},
+		{"null time", `{"monitor_id":3,"status":1,"time":null}`, "missing time"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var beat monitor.Heartbeat
+
+			err := json.Unmarshal([]byte(tc.data), &beat)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestHeartbeatMarshalRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	beat := monitor.Heartbeat{
+		MonitorID: 3,
+		Status:    monitor.HeartbeatUp,
+		Time:      time.Date(2026, 12, 5, 10, 0, 0, 123000000, time.UTC),
+		Msg:       "OK",
+		Ping:      new(1.25),
+		Important: true,
+		Duration:  20 * time.Second,
+		Retries:   1,
+	}
+
+	data, err := json.Marshal(beat)
+	require.NoError(t, err)
+
+	var decoded monitor.Heartbeat
+
+	err = json.Unmarshal(data, &decoded)
+	require.NoError(t, err)
+	require.Equal(t, beat, decoded)
+}
