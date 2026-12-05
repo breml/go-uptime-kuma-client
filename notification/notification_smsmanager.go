@@ -15,9 +15,9 @@ type SMSManager struct {
 type SMSManagerDetails struct {
 	// APIKey is the SMS Manager API key for authentication.
 	APIKey string `json:"smsmanagerApiKey"`
-	// Numbers is the recipient phone number. Up to 3.0.0-beta.3 and on the
-	// 2.x line, the server does not URL-encode it or the message, so a "&",
-	// "#" or "+" in either cuts them off or is misread.
+	// Numbers is the recipient phone number. Up to 3.0.0-beta.3, and on 2.x
+	// servers up to at least 2.5.13, the server does not URL-encode it or the
+	// message, so a "&", "#" or "+" in either cuts them off or is misread.
 	Numbers string `json:"numbers"`
 	// MessageType is the message gateway type. It takes effect as of Uptime
 	// Kuma 3.0; 2.x servers up to at least 2.5.13 store it, but always send

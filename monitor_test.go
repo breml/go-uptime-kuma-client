@@ -979,6 +979,8 @@ func TestMonitorCRUD(t *testing.T) {
 				require.Equal(t, "3", snmp.SNMPVersion)
 				// Uptime Kuma returns snmpV3Username as of 2.5.13 and
 				// 3.0.0-beta.4, see https://github.com/louislam/uptime-kuma/pull/8070.
+				// Older servers drop it, so this assert, and the one after the
+				// update, fail against an older UPTIME_KUMA_IMAGE.
 				require.Equal(t, new("snmpuser"), snmp.SNMPV3Username)
 			},
 			createTypedFunc: func(t *testing.T, base monitor.Monitor) monitor.Monitor {
