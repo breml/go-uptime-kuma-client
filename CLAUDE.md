@@ -68,10 +68,11 @@ operations concurrently over a single client):
   `wholeListUpdateEvents()`. Uptime Kuma reads the list after the write and emits
   it afterwards, so two interleaved writes can put the older snapshot last and
   drop the newer write from the cache.
-- Single-entry merges (`updateMonitorIntoList`, `deleteMonitorFromList`, and the
-  monitor-tag commands) take the shared side of their list's lock, see
-  `sharedListUpdateEvents()`: concurrent with each other, but excluded from a
-  whole-list command in flight, whose older snapshot would otherwise drop them.
+- Single-entry merges (`updateMonitorIntoList`, `deleteMonitorFromList`, the
+  monitor-tag commands, `UpdateTag` and `DeleteTag`) take the shared side of
+  their list's lock, see `sharedListUpdateEvents()`: concurrent with each
+  other, but excluded from a whole-list command in flight, whose older
+  snapshot would otherwise drop them.
   `GetMonitors()` is such a whole-list command: it waits for the `monitorList`
   broadcast it asked for under the exclusive side. The ack alone says nothing
   about the cache.
