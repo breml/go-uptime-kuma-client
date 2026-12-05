@@ -144,8 +144,8 @@ operations concurrently over a single client):
 - Uses dockertest library with automatic container cleanup
 - Global `client` variable shared across test suite
 - Container expires after 300 seconds (600 with `E2E_TEST` set)
-- Image: `UPTIME_KUMA_IMAGE`, default `louislam/uptime-kuma:2.5.12`; use
-  `louislam/uptime-kuma:3.0.0-beta.3` for the 3.x line (CI runs both, and
+- Image: `UPTIME_KUMA_IMAGE`, default `louislam/uptime-kuma:2.5.13`; use
+  `louislam/uptime-kuma:3.0.0-beta.4` for the 3.x line (CI runs both, and
   `nightly3` as well, which is allowed to fail)
 - Test credentials: `testUsername` / `testPassword` in main_test.go (the password
   satisfies the 3.x rules; the container gets `UPTIME_KUMA_DISABLE_LEAK_PWD_CHECK=1`)
