@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -306,6 +307,13 @@ func TestGetMonitorBeatsRejectsMalformedAck(t *testing.T) {
 		{"no arguments", "", "getMonitorBeats: ack without arguments"},
 		{"not an object", `"ok"`, "getMonitorBeats: parse ack"},
 		{"data not a list", `{"ok":true,"data":{}}`, "getMonitorBeats: parse ack"},
+		{"without ok", `{"data":[]}`, `getMonitorBeats: ack without ok and message: {"data":[]}`},
+		{"empty object", `{}`, "getMonitorBeats: ack without ok and message: {}"},
+		{
+			"long ack without ok",
+			`{"data":"` + strings.Repeat("x", 300) + `"}`,
+			`getMonitorBeats: ack without ok and message: {"data":"` + strings.Repeat("x", 191) + "...",
+		},
 		{
 			"heartbeat that does not decode",
 			`{"ok":true,"data":[{"monitor_id":7,"status":1,"time":"2026-12-05 10:00:00"},` +

@@ -56,14 +56,16 @@ type Heartbeat struct {
 	Time time.Time
 	Msg  string
 	// Ping is the response time, nil when the check measured none. The server
-	// counts it in milliseconds, with a fraction for some monitor types.
+	// counts it in milliseconds, possibly with a fraction.
 	Ping *time.Duration
 	// Important marks an event in the web interface: the first heartbeat of
-	// the monitor and a change to or from down or maintenance, but not one
-	// between up and pending.
+	// the monitor, and a change between up, down and maintenance or from
+	// pending to down. A change between up and pending, or between pending and
+	// maintenance, is not one. ClearEvents clears the flag.
 	Important bool
-	// Duration is the time since the previous push, in whole seconds, for a
-	// push monitor; zero for every other monitor type.
+	// Duration is, for a push monitor, the time since its previous heartbeat in
+	// whole seconds, or its interval when there is none; zero for every other
+	// monitor type.
 	Duration time.Duration
 	Retries  int
 }
@@ -110,7 +112,11 @@ func (h *Heartbeat) UnmarshalJSON(data []byte) error {
 	}
 
 	if raw.Ping != nil {
-		ping := time.Duration(math.Round(*raw.Ping * float64(time.Millisecond)))
+		ping, err := heartbeatDuration("ping", *raw.Ping, time.Millisecond)
+		if err != nil {
+			return err
+		}
+
 		beat.Ping = &ping
 	}
 
@@ -140,7 +146,10 @@ func (h *Heartbeat) UnmarshalJSON(data []byte) error {
 	}
 
 	if raw.Duration != nil {
-		beat.Duration = time.Duration(math.Round(*raw.Duration * float64(time.Second)))
+		beat.Duration, err = heartbeatDuration("duration", *raw.Duration, time.Second)
+		if err != nil {
+			return err
+		}
 	}
 
 	if raw.Retries != nil {
@@ -176,6 +185,17 @@ func (h Heartbeat) MarshalJSON() ([]byte, error) {
 	}
 
 	return data, nil
+}
+
+// heartbeatDuration converts value counted in unit, failing for one a
+// time.Duration cannot hold rather than overflowing.
+func heartbeatDuration(field string, value float64, unit time.Duration) (time.Duration, error) {
+	scaled := math.Round(value * float64(unit))
+	if scaled >= math.MaxInt64 || scaled < math.MinInt64 {
+		return 0, fmt.Errorf("unmarshal heartbeat: %s %v out of range", field, value)
+	}
+
+	return time.Duration(scaled), nil
 }
 
 func parseHeartbeatTime(value string) (time.Time, error) {
