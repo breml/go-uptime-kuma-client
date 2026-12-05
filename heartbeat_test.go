@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -293,6 +294,41 @@ func TestHeartbeatReadsRejectAckWithoutResult(t *testing.T) {
 	}
 }
 
+// TestHeartbeatReadOperationTimeout pins that the reads, which do not go
+// through syncEmit, are bounded by the operation timeout as well.
+func TestHeartbeatReadOperationTimeout(t *testing.T) {
+	t.Parallel()
+
+	const operationTimeout = 300 * time.Millisecond
+
+	fake := &fakeAckServer{messages: make(chan []byte, 32)}
+	server := httptest.NewServer(fake)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	t.Cleanup(func() {
+		cancel()
+		server.CloseClientConnections()
+		server.Close()
+	})
+
+	kumaClient, err := kuma.New(
+		ctx,
+		server.URL,
+		"admin", "admin1",
+		kuma.WithConnectTimeout(10*time.Second),
+		kuma.WithOperationTimeout(operationTimeout),
+	)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = kumaClient.Disconnect() })
+
+	fake.setAckDelay(10 * operationTimeout)
+
+	_, err = kumaClient.GetMonitorBeats(t.Context(), 7, time.Hour)
+	require.ErrorIs(t, err, kuma.ErrOperationTimeout)
+	require.ErrorContains(t, err, "getMonitorBeats")
+}
+
 func TestGetMonitorBeatsRejectsMalformedAck(t *testing.T) {
 	t.Parallel()
 
@@ -378,6 +414,11 @@ func TestHeartbeatCommandErrors(t *testing.T) {
 
 			err := tc.call(t.Context())
 			require.ErrorContains(t, err, tc.command+": You are not logged in.")
+
+			fake.setCommandAnswer(tc.command, `{"ok":false}`)
+
+			err = tc.call(t.Context())
+			require.ErrorContains(t, err, tc.command+": ack without ok and message")
 		})
 	}
 }

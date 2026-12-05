@@ -64,8 +64,8 @@ type Heartbeat struct {
 	// maintenance, is not one. ClearEvents clears the flag.
 	Important bool
 	// Duration is, for a push monitor, the time since its previous heartbeat in
-	// whole seconds, or its interval when there is none; zero for every other
-	// monitor type.
+	// whole seconds; a missed push without a previous heartbeat records the
+	// interval instead. Zero otherwise.
 	Duration time.Duration
 	Retries  int
 }

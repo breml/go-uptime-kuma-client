@@ -145,7 +145,8 @@ func (c *Client) ClearEvents(ctx context.Context, monitorID int64) error {
 
 // ClearHeartbeats deletes all heartbeats of the monitor together with its
 // uptime statistics. An active monitor is restarted and, unless it is a push
-// monitor, records a new heartbeat right away.
+// monitor, records a new heartbeat shortly after. The server deletes before it
+// restarts the monitor, so an error does not mean the heartbeats are intact.
 func (c *Client) ClearHeartbeats(ctx context.Context, monitorID int64) error {
 	_, err := c.syncEmit(ctx, "clearHeartbeats", monitorID)
 	if err != nil {
@@ -156,7 +157,10 @@ func (c *Client) ClearHeartbeats(ctx context.Context, monitorID int64) error {
 }
 
 // ClearStatistics deletes the heartbeats and uptime statistics of every
-// monitor and restarts all active monitors.
+// monitor and restarts all active monitors. The server answers once every
+// monitor is restarted, so the operation timeout does not apply, see
+// WithOperationTimeout; and it deletes first, so an error does not mean the
+// heartbeats are intact.
 func (c *Client) ClearStatistics(ctx context.Context) error {
 	_, err := c.syncEmit(ctx, "clearStatistics")
 	if err != nil {

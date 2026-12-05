@@ -271,8 +271,8 @@ const defaultReadyGracePeriod = 500 * time.Millisecond
 // caller configures none. Uptime Kuma answers the commands that only touch its
 // own database in milliseconds, so a minute is far beyond any healthy round
 // trip and elapses only when an ack or a broadcast is genuinely lost. The
-// commands that drive an outbound request instead are exempt rather than
-// budgeted, see unboundedCommands. See WithOperationTimeout.
+// commands that drive an outbound request or restart every monitor instead are
+// exempt rather than budgeted, see unboundedCommands. See WithOperationTimeout.
 //
 // It is a variable so the tests can shorten it and exercise the default that
 // New applies, see export_test.go.
@@ -490,7 +490,8 @@ func WithConnectTimeout(timeout time.Duration) Option {
 // caller's context alone. A caller that wants a bound on the whole call sets
 // its own deadline, which the queue honours.
 //
-// TestNotification and TestDockerHost are exempt, see unboundedCommands.
+// TestNotification, TestDockerHost and ClearStatistics are exempt, see
+// unboundedCommands.
 //
 // WithConnectTimeout bounds establishing the connection as a whole; the login
 // and setup it covers are commands, so this budget bounds them too. Either way
@@ -1744,19 +1745,22 @@ type ackResponse struct {
 }
 
 // unboundedCommands names the commands the operation budget does not apply to:
-// testNotification, behind TestNotification, and testDockerHost, behind
-// TestDockerHost.
+// testNotification, behind TestNotification, testDockerHost, behind
+// TestDockerHost, and clearStatistics, behind ClearStatistics.
 //
 // Every other command only touches Uptime Kuma's own database and is answered
-// in milliseconds. These two instead wait on the server while it makes a
+// in milliseconds. The first two instead wait on the server while it makes a
 // request of its own - to a notification provider, to a Docker daemon - and an
 // unreachable one takes as long as that provider's own timeouts, which can run
-// well past a minute. The answer is the point of asking, so the client does not
-// cut it short; the caller's context is the bound.
+// well past a minute. clearStatistics restarts every active monitor, one after
+// another, before it answers, which grows with the number of monitors. The
+// answer is the point of asking, so the client does not cut it short; the
+// caller's context is the bound.
 func unboundedCommands() []string {
 	return []string{
 		"testNotification",
 		"testDockerHost",
+		"clearStatistics",
 	}
 }
 
@@ -1833,6 +1837,10 @@ func (c *Client) syncEmit(ctx context.Context, command string, args ...any) (ack
 	}
 
 	if !response.OK {
+		if response.Msg == "" {
+			return ackResponse{}, fmt.Errorf("%s: ack without ok and message", command)
+		}
+
 		return ackResponse{}, fmt.Errorf("%s: %s", command, response.Msg)
 	}
 
