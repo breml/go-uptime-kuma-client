@@ -199,6 +199,10 @@ type fakeAckServer struct {
 	// command with the given ack and maintenanceList broadcast, see
 	// answerMaintenanceWrite.
 	maintenanceAnswers map[string]fakeMaintenanceAnswer
+	// commandAnswers, by command, makes the fake answer a command with the
+	// given ack and record its frames, see answerCommand.
+	commandAnswers map[string]string
+	commandFrames  map[string][]string
 	// apiKey is the API key the fake authenticates a handshake by, the way a
 	// 3.x server with "API and MCP" turned on does; the empty string accepts
 	// none. requests records the path and headers of every request.
@@ -883,6 +887,10 @@ func (s *fakeAckServer) handleClientMessage(session *fakeSession, body []byte) {
 		}
 
 		if s.answerMaintenanceWrite(session, ackID, payload) {
+			return
+		}
+
+		if s.answerCommand(session, ackID, payload) {
 			return
 		}
 

@@ -33,6 +33,8 @@ to its sentinel errors.
 - **Tag Management**: Organize monitors with tags
 - **Proxy Configuration**: Route monitor requests through HTTP/HTTPS/SOCKS proxies
 - **Maintenance Windows**: Schedule maintenance periods
+- **Heartbeats**: Read the check results of a monitor and clear events,
+  heartbeats and statistics
 - **Status Pages**: Create and manage public status pages
 - **Real-time Updates**: Socket.IO-based event system for state synchronization
 - **Authentication**: Username and password, two-factor authentication without a
@@ -373,6 +375,7 @@ This client supports the following Uptime Kuma features:
 - ✅ Proxies
 - ✅ Maintenance Windows
 - ✅ Status Pages
+- ✅ Heartbeats (read and clear)
 
 This is a work in progress, more Uptime Kuma features might be added in the future.
 

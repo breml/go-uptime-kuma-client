@@ -409,11 +409,17 @@ func newDropServer(mode dropMode) (dropper, time.Duration) {
 type dropCommand func(ctx context.Context, client *kuma.Client) error
 
 // dropCommands are the commands the drop tests send, one for each way a
-// command waits: for its ack alone, and for its ack and an update event.
+// command waits: for its ack alone, decoded as an ackResponse or raw, and for
+// its ack and an update event.
 func dropCommands() map[string]dropCommand {
 	return map[string]dropCommand{
 		"ack": func(ctx context.Context, client *kuma.Client) error {
 			_, err := client.GetTags(ctx)
+
+			return err
+		},
+		"raw ack": func(ctx context.Context, client *kuma.Client) error {
+			_, err := client.GetMonitorBeats(ctx, 1, time.Hour)
 
 			return err
 		},
