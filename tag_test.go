@@ -281,10 +281,24 @@ func TestClient_MonitorTagAssociations(t *testing.T) {
 
 		found := false
 		for _, mt := range tags {
-			if mt.TagID == tag3ID {
+			switch mt.TagID {
+			case tag3ID:
 				require.Equal(t, "Owner", mt.Name)
 				require.Equal(t, "#00FFFF", mt.Color)
+				require.Empty(t, mt.Value)
 				found = true
+
+			case tag1ID:
+				require.Equal(t, "Environment", mt.Name)
+				require.Equal(t, "#FF0000", mt.Color)
+
+			case tag2ID:
+				require.Equal(t, "Priority", mt.Name)
+				require.Equal(t, "#00FF00", mt.Color)
+				require.Equal(t, "critical", mt.Value)
+
+			default:
+				require.Failf(t, "unexpected tag on monitor1", "tag %d", mt.TagID)
 			}
 		}
 

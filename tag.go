@@ -65,6 +65,11 @@ func (c *Client) CreateTag(ctx context.Context, t tag.Tag) (int64, error) {
 
 // UpdateTag updates an existing tag and the name and color of its associations
 // in the cached monitors.
+//
+// Like the monitor-tag commands, UpdateTag and DeleteTag hold the shared side
+// of the monitorList lock while they change the cached monitors, see
+// sharedListUpdateEvents, so that a monitor list read before the change cannot
+// replace the cache after it.
 func (c *Client) UpdateTag(ctx context.Context, t tag.Tag) error {
 	tagData, err := structToMap(t)
 	if err != nil {
@@ -117,12 +122,8 @@ func (c *Client) UpdateTag(ctx context.Context, t tag.Tag) error {
 
 // DeleteTag deletes a tag by ID and removes it from the cached monitors.
 // The server removes all monitor-tag associations for this tag via cascade
-// delete, but sends no update event for them.
-//
-// Like the monitor-tag commands, UpdateTag and DeleteTag hold the shared side
-// of the monitorList lock while they change the cached monitors, see
-// sharedListUpdateEvents, so that a monitor list read before the change cannot
-// replace the cache after it.
+// delete, but sends no update event for them. It holds the shared side of the
+// monitorList lock like UpdateTag.
 func (c *Client) DeleteTag(ctx context.Context, tagID int64) error {
 	unlock, err := c.lockList(ctx, "updateMonitorIntoList")
 	if err != nil {

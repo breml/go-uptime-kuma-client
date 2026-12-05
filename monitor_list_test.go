@@ -459,34 +459,44 @@ func TestMonitorWriteQueueIsCancellable(t *testing.T) {
 	require.Equal(t, []string{"getMonitorList"}, held.commands(), "the queued create must never have been sent")
 }
 
-// taggedMonitorListFrame is a monitorList broadcast holding one HTTP monitor
-// that carries the tag with tagID.
-func taggedMonitorListFrame(id int64, tagID int64) []byte {
+// taggedMonitorListFrame is a monitorList broadcast holding two HTTP monitors:
+// monitor 1 carries the tag with tagID and the tag with otherTagID, monitor 2
+// only the tag with otherTagID.
+func taggedMonitorListFrame(tagID int64, otherTagID int64) []byte {
 	return fmt.Appendf(nil,
-		`42["monitorList",{"%d":{"id":%d,"name":"tagged","type":"http",`+
-			`"tags":[{"id":1,"tag_id":%d,"monitor_id":%d,"value":"","name":"old","color":"#000000"}]}}]`,
-		id, id, tagID, id,
+		`42["monitorList",{`+
+			`"1":{"id":1,"name":"tagged","type":"http","tags":[`+
+			`{"id":1,"tag_id":%d,"monitor_id":1,"value":"v1","name":"old","color":"#000000"},`+
+			`{"id":2,"tag_id":%d,"monitor_id":1,"value":"x","name":"other","color":"#111111"}]},`+
+			`"2":{"id":2,"name":"untagged","type":"http","tags":[`+
+			`{"id":3,"tag_id":%d,"monitor_id":2,"value":"y","name":"other","color":"#111111"}]}}]`,
+		tagID, otherTagID, otherTagID,
 	)
 }
 
 // TestGetMonitorsHoldsBackTagWrites pins that UpdateTag and DeleteTag, which
 // change the tags of the cached monitors, wait for a GetMonitors in flight.
 // Sent alongside, the list read before the tag write would arrive after it and
-// put the old tag back on its monitors.
+// put the old tag back on its monitors. It also pins that the write changes
+// only the associations of its tag, and that the slices GetMonitorTags handed
+// out before the write keep their content.
 func TestGetMonitorsHoldsBackTagWrites(t *testing.T) {
 	t.Parallel()
 
 	const (
-		monitorID int64 = 1
-		tagID     int64 = 7
+		tagID      int64 = 7
+		otherTagID int64 = 8
 	)
 
+	otherTag1 := tag.MonitorTag{ID: 2, TagID: otherTagID, MonitorID: 1, Value: "x", Name: "other", Color: "#111111"}
+	otherTag2 := tag.MonitorTag{ID: 3, TagID: otherTagID, MonitorID: 2, Value: "y", Name: "other", Color: "#111111"}
+
 	tests := []struct {
-		name     string
-		command  string
-		write    func(ctx context.Context, client *kuma.Client) error
-		ack      func(ackID string) []byte
-		wantTags []tag.MonitorTag
+		name      string
+		command   string
+		write     func(ctx context.Context, client *kuma.Client) error
+		ack       func(ackID string) []byte
+		wantTags1 []tag.MonitorTag
 	}{
 		{
 			name:    "update",
@@ -502,8 +512,9 @@ func TestGetMonitorsHoldsBackTagWrites(t *testing.T) {
 					tagID,
 				)
 			},
-			wantTags: []tag.MonitorTag{
-				{ID: 1, TagID: tagID, MonitorID: monitorID, Name: "new", Color: "#ffffff"},
+			wantTags1: []tag.MonitorTag{
+				{ID: 1, TagID: tagID, MonitorID: 1, Value: "v1", Name: "new", Color: "#ffffff"},
+				otherTag1,
 			},
 		},
 		{
@@ -512,8 +523,8 @@ func TestGetMonitorsHoldsBackTagWrites(t *testing.T) {
 			write: func(ctx context.Context, client *kuma.Client) error {
 				return client.DeleteTag(ctx, tagID)
 			},
-			ack:      okAck,
-			wantTags: []tag.MonitorTag{},
+			ack:       okAck,
+			wantTags1: []tag.MonitorTag{otherTag1},
 		},
 	}
 
@@ -543,16 +554,29 @@ func TestGetMonitorsHoldsBackTagWrites(t *testing.T) {
 			require.Equal(t, []string{"getMonitorList"}, held.commands(),
 				"the tag write must not reach the server while GetMonitors is in flight")
 
-			list.answer(taggedMonitorListFrame(monitorID, tagID), okAck(list.ackID))
+			list.answer(taggedMonitorListFrame(tagID, otherTagID), okAck(list.ackID))
 			require.NoError(t, <-listDone)
+
+			handedOut, err := kumaClient.GetMonitorTags(t.Context(), 1)
+			require.NoError(t, err)
+
+			wantHandedOut := slices.Clone(handedOut)
 
 			write := held.next(t, tc.command)
 			write.answer(tc.ack(write.ackID))
 			require.NoError(t, <-writeDone)
 
-			tags, err := kumaClient.GetMonitorTags(t.Context(), monitorID)
+			require.Equal(t, wantHandedOut, handedOut,
+				"a slice GetMonitorTags handed out must not change with a later write")
+
+			tags1, err := kumaClient.GetMonitorTags(t.Context(), 1)
 			require.NoError(t, err)
-			require.Equal(t, tc.wantTags, tags)
+			require.Equal(t, tc.wantTags1, tags1)
+
+			tags2, err := kumaClient.GetMonitorTags(t.Context(), 2)
+			require.NoError(t, err)
+			require.Equal(t, []tag.MonitorTag{otherTag2}, tags2,
+				"a monitor without the tag must be left as it was")
 		})
 	}
 }
