@@ -25,6 +25,13 @@ var (
 // a fraction and MariaDB rounds, so period is sent rounded up to whole hours
 // for both to read it the same. A monitor that does not exist has no
 // heartbeats: the result is empty, not an error.
+//
+// The server answers with all heartbeats of the period in one message, and the
+// client accepts at most 32 MiB in one, a few hundred bytes a heartbeat. A
+// longer period of a monitor with a short interval can exceed it: over
+// WebSocket the connection is then lost, and every command on it fails with
+// ErrConnectionLost until Resync; over long polling the answer is dropped and
+// the call runs into its timeout.
 func (c *Client) GetMonitorBeats(
 	ctx context.Context,
 	monitorID int64,
@@ -85,7 +92,9 @@ func (c *Client) GetImportantHeartbeatCount(ctx context.Context, monitorID *int6
 // GetImportantHeartbeats returns a page of the important heartbeats of the
 // monitor, the ones Uptime Kuma lists as events, newest first: count
 // heartbeats, skipping the first offset. A nil monitorID pages through those of
-// all monitors, see GetImportantHeartbeatCount for the total.
+// all monitors, see GetImportantHeartbeatCount for the total. Keep count well
+// below the hundred thousand heartbeats or so that make the page exceed the
+// size of a message the client accepts, see GetMonitorBeats.
 func (c *Client) GetImportantHeartbeats(
 	ctx context.Context,
 	monitorID *int64,

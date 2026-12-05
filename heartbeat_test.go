@@ -91,7 +91,7 @@ func TestGetMonitorBeatsRawRows(t *testing.T) {
 			Status:    monitor.HeartbeatUp,
 			Time:      time.Date(2026, 12, 5, 10, 0, 0, 123000000, time.UTC),
 			Msg:       "200 - OK",
-			Ping:      new(float64(12)),
+			Ping:      new(12 * time.Millisecond),
 			Important: true,
 		},
 		{
@@ -195,7 +195,7 @@ func TestGetImportantHeartbeats(t *testing.T) {
 			Status:    monitor.HeartbeatPending,
 			Time:      time.Date(2026, 12, 5, 10, 1, 0, 500000000, time.UTC),
 			Msg:       "retrying",
-			Ping:      new(1.5),
+			Ping:      new(1500 * time.Microsecond),
 			Important: true,
 			Retries:   1,
 		},

@@ -55,9 +55,9 @@ type Heartbeat struct {
 	// Time is when the check ran, in UTC.
 	Time time.Time
 	Msg  string
-	// Ping is the response time in milliseconds, nil when the check measured
-	// none.
-	Ping *float64
+	// Ping is the response time, nil when the check measured none. The server
+	// counts it in milliseconds, with a fraction for some monitor types.
+	Ping *time.Duration
 	// Important marks an event in the web interface: the first heartbeat of
 	// the monitor and a change to or from down or maintenance, but not one
 	// between up and pending.
@@ -107,7 +107,11 @@ func (h *Heartbeat) UnmarshalJSON(data []byte) error {
 
 	beat := Heartbeat{
 		Status: *raw.Status,
-		Ping:   raw.Ping,
+	}
+
+	if raw.Ping != nil {
+		ping := time.Duration(math.Round(*raw.Ping * float64(time.Millisecond)))
+		beat.Ping = &ping
 	}
 
 	switch {
@@ -151,12 +155,18 @@ func (h *Heartbeat) UnmarshalJSON(data []byte) error {
 // MarshalJSON encodes the heartbeat with the keys of the serialized shape of
 // the server, so that it decodes again with UnmarshalJSON.
 func (h Heartbeat) MarshalJSON() ([]byte, error) {
+	var ping *float64
+
+	if h.Ping != nil {
+		ping = new(float64(*h.Ping) / float64(time.Millisecond))
+	}
+
 	data, err := json.Marshal(map[string]any{
 		"monitorID": h.MonitorID,
 		"status":    h.Status,
 		"time":      h.Time.UTC().Format(time.RFC3339Nano),
 		"msg":       h.Msg,
-		"ping":      h.Ping,
+		"ping":      ping,
 		"important": h.Important,
 		"duration":  h.Duration.Seconds(),
 		"retries":   h.Retries,
