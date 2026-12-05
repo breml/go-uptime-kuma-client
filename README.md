@@ -14,7 +14,7 @@ go get github.com/breml/go-uptime-kuma-client
 
 ## Requirements
 
-Uptime Kuma 2.x and 3.x, tested against 2.5.12, 3.0.0-beta.3 and the 3.0
+Uptime Kuma 2.x and 3.x, tested against 2.5.13, 3.0.0-beta.4 and the 3.0
 nightly image. The two lines authenticate differently, see
 [Authentication](#authentication); the client detects which one it talks to.
 

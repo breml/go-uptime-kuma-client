@@ -977,10 +977,9 @@ func TestMonitorCRUD(t *testing.T) {
 				require.Equal(t, id, snmp.ID)
 				require.Equal(t, "Test SNMPv3 Monitor", snmp.Name)
 				require.Equal(t, "3", snmp.SNMPVersion)
-				// Upstream Uptime Kuma (verified up to 2.3.2) does not include
-				// snmpV3Username in toJSON(); see
-				// https://github.com/louislam/uptime-kuma/pull/6552. The wire
-				// format is exercised by TestMonitorSNMP_Unmarshal.
+				// Uptime Kuma returns snmpV3Username as of 2.5.13 and
+				// 3.0.0-beta.4, see https://github.com/louislam/uptime-kuma/pull/8070.
+				require.Equal(t, new("snmpuser"), snmp.SNMPV3Username)
 			},
 			createTypedFunc: func(t *testing.T, base monitor.Monitor) monitor.Monitor {
 				t.Helper()
@@ -997,6 +996,7 @@ func TestMonitorCRUD(t *testing.T) {
 				require.Equal(t, "Updated SNMPv3 Monitor", snmp.Name)
 				require.Equal(t, "10.0.0.1", snmp.Hostname)
 				require.Equal(t, "3", snmp.SNMPVersion)
+				require.Equal(t, new("updateduser"), snmp.SNMPV3Username)
 			},
 			testPauseResume: true,
 		},

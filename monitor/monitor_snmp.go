@@ -97,11 +97,13 @@ func (s SNMP) MarshalJSON() ([]byte, error) {
 
 // SNMPDetails contains SNMP-specific monitor configuration.
 type SNMPDetails struct {
-	Hostname         string  `json:"hostname"`
-	Port             *int64  `json:"port"`
-	SNMPVersion      string  `json:"snmpVersion"`
-	SNMPOID          string  `json:"snmpOid"`
-	SNMPCommunity    string  `json:"radiusPassword"`
+	Hostname      string `json:"hostname"`
+	Port          *int64 `json:"port"`
+	SNMPVersion   string `json:"snmpVersion"`
+	SNMPOID       string `json:"snmpOid"`
+	SNMPCommunity string `json:"radiusPassword"`
+	// SNMPV3Username is the SNMPv3 user name. Uptime Kuma stores and returns it
+	// as of 2.5.13 and 3.0.0-beta.4; older servers drop it.
 	SNMPV3Username   *string `json:"snmpV3Username"`
 	JSONPath         *string `json:"jsonPath"`
 	JSONPathOperator *string `json:"jsonPathOperator"`

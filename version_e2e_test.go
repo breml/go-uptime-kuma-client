@@ -12,7 +12,7 @@ import (
 
 // TestServerVersionAgainstServer covers the version a real server reports: the
 // full version of the image, including the suffix of a prerelease such as
-// 3.0.0-beta.3.
+// 3.0.0-beta.4.
 func TestServerVersionAgainstServer(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
