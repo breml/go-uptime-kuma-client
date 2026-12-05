@@ -1265,3 +1265,85 @@ func TestSessionTokenFallbackError(t *testing.T) {
 		err.Error(),
 	)
 }
+
+// TestSignOut covers SignOut against a 2.x server: the logout command, which
+// the server acks with no arguments and which leaves the session token valid,
+// and the refusal of its rate limiter.
+func TestSignOut(t *testing.T) {
+	t.Run("the logout command keeps the token valid", func(t *testing.T) {
+		fake, url := newAuthFake(t)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		client, err := kuma.New(ctx, url, "admin", "admin1", kuma.WithConnectTimeout(5*time.Second))
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = client.Disconnect() })
+
+		token := client.SessionToken()
+		require.NotEmpty(t, token)
+
+		err = client.SignOut(ctx)
+		require.NoError(t, err)
+
+		require.Equal(t, 1, fake.signOutCount())
+		require.Equal(t, token, client.SessionToken(), "a 2.x token outlives the logout")
+		require.Error(t, client.Resync(ctx), "the client is disconnected")
+		require.Error(t, client.SignOut(ctx), "the client is disconnected")
+		require.NoError(t, client.Disconnect())
+
+		again, err := kuma.New(
+			ctx,
+			url,
+			"",
+			"",
+			kuma.WithSessionToken(token),
+			kuma.WithConnectTimeout(5*time.Second),
+		)
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = again.Disconnect() })
+	})
+
+	t.Run("a rate limited logout leaves the client connected", func(t *testing.T) {
+		fake, url := newAuthFake(t)
+		fake.setLogoutRateLimited(true)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		client, err := kuma.New(ctx, url, "admin", "admin1", kuma.WithConnectTimeout(5*time.Second))
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = client.Disconnect() })
+
+		err = client.SignOut(ctx)
+		require.ErrorIs(t, err, kuma.ErrRateLimited)
+		require.Equal(t, 0, fake.signOutCount())
+
+		require.NoError(t, client.Resync(ctx), "the client is still logged in")
+
+		fake.setLogoutRateLimited(false)
+
+		require.NoError(t, client.SignOut(ctx), "the sign out can be retried")
+		require.Equal(t, 1, fake.signOutCount())
+	})
+
+	t.Run("a client the server logged in by itself only disconnects", func(t *testing.T) {
+		fake, url := newAuthFake(t)
+		fake.setAutoLogin()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		client, err := kuma.New(ctx, url, "", "", kuma.WithConnectTimeout(5*time.Second))
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = client.Disconnect() })
+
+		require.NoError(t, client.SignOut(ctx))
+		require.Equal(t, 0, fake.signOutCount())
+		require.Error(t, client.SignOut(ctx), "the client is disconnected")
+	})
+}

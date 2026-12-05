@@ -231,6 +231,46 @@ func TestAuthenticationAgainstServer(t *testing.T) {
 		require.NoError(t, client.Resync(ctx))
 	})
 
+	t.Run("signing out retires the session token on 3.x only", func(t *testing.T) {
+		client, newErr := kuma.New(
+			ctx,
+			baseURL,
+			"",
+			"",
+			kuma.WithSessionToken(sessionToken),
+			kuma.WithConnectTimeout(10*time.Second), authDebugLogLevel(),
+		)
+		require.NoError(t, newErr)
+
+		t.Cleanup(func() { _ = client.Disconnect() })
+
+		require.NoError(t, client.SignOut(ctx))
+
+		again, newErr := kuma.New(
+			ctx,
+			baseURL,
+			"",
+			"",
+			kuma.WithSessionToken(sessionToken),
+			kuma.WithConnectTimeout(10*time.Second), authDebugLogLevel(),
+		)
+
+		if scheme == kuma.AuthSchemeHTTP {
+			require.Empty(t, client.SessionToken())
+			require.ErrorIs(t, newErr, kuma.ErrInvalidSessionToken)
+			require.Nil(t, again)
+
+			return
+		}
+
+		// A 2.x server keeps no state for the token, so the logout leaves it
+		// valid.
+		require.Equal(t, sessionToken, client.SessionToken())
+		require.NoError(t, newErr)
+
+		t.Cleanup(func() { _ = again.Disconnect() })
+	})
+
 	t.Run("a code the server has seen is refused", func(t *testing.T) {
 		if scheme == kuma.AuthSchemeHTTP {
 			t.Skip("a 3.x server has no replay guard, see kuma.WithTOTPSecret")

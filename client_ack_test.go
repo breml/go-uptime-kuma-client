@@ -204,6 +204,13 @@ type fakeAckServer struct {
 	// none. requests records the path and headers of every request.
 	apiKey   string
 	requests []fakeRequest
+	// signOuts counts the sign-outs, see signOutCount, and revokedSessions are
+	// the session cookies a 3.x sign-out revoked, which the fake refuses from
+	// then on. logoutRateLimited answers the logout command of a 2.x server the
+	// way its rate limiter refuses one.
+	signOuts          int
+	revokedSessions   map[string]struct{}
+	logoutRateLimited bool
 }
 
 // loginCode extracts the one-time code a login frame carries.
@@ -560,6 +567,29 @@ func (s *fakeAckServer) tokenRejection() string {
 	return s.rejectTokenMsg
 }
 
+// logoutAck answers the logout command of a 2.x server: with no arguments at
+// all, or with the refusal of its rate limiter, which is an untranslated
+// sentence.
+func (s *fakeAckServer) logoutAck() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.logoutRateLimited {
+		return `{"ok":false,"msg":"Too frequently, try again later."}`
+	}
+
+	s.signOuts++
+
+	return ""
+}
+
+func (s *fakeAckServer) setLogoutRateLimited(limited bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.logoutRateLimited = limited
+}
+
 // recordToken records the token a loginByToken frame carried. It runs before
 // the rejection is answered, so a refused frame is seen as well.
 func (s *fakeAckServer) recordToken(token string) {
@@ -786,7 +816,7 @@ func (s *fakeAckServer) handleClientMessage(session *fakeSession, body []byte) {
 		// client that sends one anyway gets no answer, see
 		// receivedUnexpectedCommands.
 		if s.isHTTPAuth() {
-			for _, command := range []string{"loginByToken", "login", "setup"} {
+			for _, command := range []string{"loginByToken", "login", "logout", "setup"} {
 				if strings.Contains(payload, `"`+command+`"`) {
 					s.recordUnexpected(command)
 
@@ -816,6 +846,12 @@ func (s *fakeAckServer) handleClientMessage(session *fakeSession, body []byte) {
 			if s.recordResync(payload) {
 				s.sendReadyEvents(session)
 			}
+
+			return
+		}
+
+		if strings.Contains(payload, `"logout"`) {
+			s.sendTo(session, fmt.Appendf(nil, `43%s[%s]`, ackID, s.logoutAck()))
 
 			return
 		}

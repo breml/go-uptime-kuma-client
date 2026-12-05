@@ -187,6 +187,12 @@ changes, so a client given the username and password alongside falls back to
 those and reports the dead token through `SessionTokenRejected` or
 `WithSessionTokenRejectedCallback`.
 
+`Disconnect` leaves the session alive, so a persisted token keeps working.
+`SignOut` ends it on the server and disconnects. On 3.x that revokes the token,
+which is how a client that signs in on every run (a Terraform provider on each
+apply, say) avoids leaving a session behind each time. A 2.x server keeps no
+state for the token, so there it stays valid after `SignOut`.
+
 A server with authentication disabled logs the client in by itself, so it takes
 no credentials at all:
 
@@ -342,6 +348,8 @@ What differs on a 3.x server, beyond the token's expiry:
   no command that resends every list. Commands in flight finish first.
 - There is no replay guard on one-time codes, so two clients may log in with the
   same code.
+- `SignOut` revokes the session, so the token stops working. On 2.x it only
+  unauthenticates the connection and the token stays valid.
 - `GetMonitors` returns compact entries: ID, name, type, active, parent, path
   name, interval and tags, with every other field at its zero value.
   The list identifies monitors; `GetMonitor` and `GetMonitorAs` describe them,

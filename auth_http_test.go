@@ -693,3 +693,58 @@ func TestServerVersion(t *testing.T) {
 		return client.ServerVersion() == "2.5.6"
 	}, 5*time.Second, 10*time.Millisecond)
 }
+
+// TestSignOutHTTP covers SignOut against a 3.x server: the session is revoked,
+// so the token the client held authenticates nothing afterwards.
+func TestSignOutHTTP(t *testing.T) {
+	t.Run("the session is revoked", func(t *testing.T) {
+		fake, url := newHTTPAuthFake(t)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		client, err := kuma.New(ctx, url, "admin", "admin1", kuma.WithConnectTimeout(5*time.Second))
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = client.Disconnect() })
+
+		token := client.SessionToken()
+		require.Equal(t, fakeSessionToken, token)
+
+		err = client.SignOut(ctx)
+		require.NoError(t, err)
+
+		require.Equal(t, 1, fake.signOutCount())
+		require.Empty(t, client.SessionToken())
+		require.Empty(t, fake.receivedUnexpectedCommands(), "a 3.x server has no logout command")
+		require.Error(t, client.Resync(ctx), "the client is disconnected")
+
+		again, err := kuma.New(
+			ctx,
+			url,
+			"",
+			"",
+			kuma.WithSessionToken(token),
+			kuma.WithConnectTimeout(5*time.Second),
+		)
+		require.Nil(t, again)
+		require.ErrorIs(t, err, kuma.ErrInvalidSessionToken, "get-session answers null for the revoked token")
+	})
+
+	t.Run("a client the server logged in by itself only disconnects", func(t *testing.T) {
+		fake, url := newHTTPAuthFake(t)
+		fake.setAutoLogin()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		client, err := kuma.New(ctx, url, "", "", kuma.WithConnectTimeout(5*time.Second))
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = client.Disconnect() })
+
+		require.NoError(t, client.SignOut(ctx))
+		require.Equal(t, 0, fake.signOutCount())
+		require.Error(t, client.Resync(ctx), "the client is disconnected")
+	})
+}

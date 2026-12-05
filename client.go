@@ -1785,17 +1785,22 @@ func (c *Client) operationContext(ctx context.Context, command string) (context.
 // give one; that is the WithOperationTimeout(0) opt-out, where a command is
 // abandoned only if the caller abandons it.
 func ackOptions(ctx context.Context, res chan<- ackResponse) []any {
-	options := []any{
-		emit.WithAck(func(response ackResponse) {
-			res <- response
-		}),
+	ack := emit.WithAck(func(response ackResponse) {
+		res <- response
+	})
+
+	return append([]any{ack}, ackExpiry(ctx)...)
+}
+
+// ackExpiry returns the emit option that reclaims the ack registration once
+// ctx expires, see ackOptions, or none for a context without a deadline.
+func ackExpiry(ctx context.Context) []any {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return nil
 	}
 
-	if deadline, ok := ctx.Deadline(); ok {
-		options = append(options, emit.WithTimeout(time.Until(deadline), nil))
-	}
-
-	return options
+	return []any{emit.WithTimeout(time.Until(deadline), nil)}
 }
 
 // emitAck emits command and returns the ack the server answered with, whether
