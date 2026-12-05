@@ -80,6 +80,7 @@ func TestMonitorHeartbeats(t *testing.T) {
 	}
 
 	require.True(t, beats[0].Important, "the first heartbeat of a monitor is important")
+	require.Equal(t, "Up", beats[0].Msg)
 	require.False(t, beats[1].Important, "the restart beats the same status again")
 
 	count, err := client.GetImportantHeartbeatCount(ctx, &monitorID)
@@ -98,7 +99,8 @@ func TestMonitorHeartbeats(t *testing.T) {
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, total, 1)
 
-	all, err := client.GetImportantHeartbeats(ctx, nil, 0, total)
+	// A margin for the important heartbeats other monitors record meanwhile.
+	all, err := client.GetImportantHeartbeats(ctx, nil, 0, total+10)
 	require.NoError(t, err)
 	require.True(t, slices.ContainsFunc(all, func(beat monitor.Heartbeat) bool {
 		return beat.MonitorID == monitorID
@@ -120,20 +122,37 @@ func TestMonitorHeartbeats(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, count)
 
-	cleared := time.Now().Add(-time.Second)
+	// The restart after a clear records a new first heartbeat, which is
+	// important and, unlike the heartbeats of before, has its message.
+	awaitRestartBeat := func(t *testing.T, before []monitor.Heartbeat) {
+		t.Helper()
+
+		after := awaitBeats(t, 1)
+
+		for _, beat := range after {
+			require.False(t, slices.ContainsFunc(before, func(old monitor.Heartbeat) bool {
+				return old.Time.Equal(beat.Time)
+			}), "a heartbeat from before the clear remains: %s", beat.Time)
+		}
+
+		require.True(t, after[0].Important)
+		require.Equal(t, "Up", after[0].Msg)
+	}
 
 	err = client.ClearHeartbeats(ctx, monitorID)
 	require.NoError(t, err)
 
+	awaitRestartBeat(t, afterEvents)
+
 	afterHeartbeats, err := client.GetMonitorBeats(ctx, monitorID, time.Hour)
 	require.NoError(t, err)
 
-	for _, beat := range afterHeartbeats {
-		require.True(t, beat.Time.After(cleared), "only heartbeats of the restart remain, got one from %s", beat.Time)
-	}
-
+	// ClearStatistics clears the heartbeats of every monitor on the shared
+	// server, which no other test relies on.
 	err = client.ClearStatistics(ctx)
 	require.NoError(t, err)
+
+	awaitRestartBeat(t, afterHeartbeats)
 
 	unknown, err := client.GetMonitorBeats(ctx, 999_999, time.Hour)
 	require.NoError(t, err)

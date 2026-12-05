@@ -33,7 +33,8 @@ func (s *fakeAckServer) receivedCommandFrames(command string) []string {
 }
 
 // answerCommand answers a command a test configured with setCommandAnswer and
-// records the frame it came in. It reports whether it answered.
+// records the frame it came in; an empty ack answers without arguments. It
+// reports whether it answered.
 func (s *fakeAckServer) answerCommand(session *fakeSession, ackID string, payload string) bool {
 	var frame []json.RawMessage
 
@@ -289,6 +290,43 @@ func TestHeartbeatReadsRejectAckWithoutResult(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetMonitorBeatsRejectsMalformedAck(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeAckServer{messages: make(chan []byte, 32)}
+	kumaClient := newFakeAckClient(t, fake)
+
+	tests := []struct {
+		name string
+		ack  string
+		want string
+	}{
+		{"no arguments", "", "getMonitorBeats: ack without arguments"},
+		{"not an object", `"ok"`, "getMonitorBeats: parse ack"},
+		{"data not a list", `{"ok":true,"data":{}}`, "getMonitorBeats: parse ack"},
+		{
+			"heartbeat that does not decode",
+			`{"ok":true,"data":[{"monitor_id":7,"status":1,"time":"2026-12-05 10:00:00"},` +
+				`{"monitor_id":7,"status":1,"time":"yesterday"}]}`,
+			`getMonitorBeats: parse ack: unmarshal heartbeat: unsupported time "yesterday"`,
+		},
+	}
+
+	for _, tc := range tests {
+		fake.setCommandAnswer("getMonitorBeats", tc.ack)
+
+		beats, err := kumaClient.GetMonitorBeats(t.Context(), 7, time.Hour)
+		require.ErrorContains(t, err, tc.want, tc.name)
+		require.Nil(t, beats, tc.name)
+	}
+
+	fake.setCommandAnswer("getMonitorBeats", `{"ok":true,"data":[]}`)
+
+	beats, err := kumaClient.GetMonitorBeats(t.Context(), 7, time.Hour)
+	require.NoError(t, err, "a malformed ack leaves the connection usable")
+	require.Empty(t, beats)
 }
 
 func TestHeartbeatCommandErrors(t *testing.T) {
