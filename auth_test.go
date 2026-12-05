@@ -1330,6 +1330,22 @@ func TestSignOut(t *testing.T) {
 		require.Equal(t, 1, fake.signOutCount())
 	})
 
+	t.Run("a lost connection only disconnects", func(t *testing.T) {
+		fake, url := newAuthFake(t)
+		client := newLostClient(t, url, "admin", "admin1")
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		fake.forgetSessions()
+		requireConnectionLost(ctx, t, client)
+
+		require.NoError(t, client.SignOut(ctx), "a lost connection has nothing left to end")
+		require.Equal(t, 0, fake.signOutCount())
+		require.NotEmpty(t, client.SessionToken(), "a 2.x token outlives the sign out")
+		require.Error(t, client.Resync(ctx), "the client is disconnected")
+	})
+
 	t.Run("a client the server logged in by itself only disconnects", func(t *testing.T) {
 		fake, url := newAuthFake(t)
 		fake.setAutoLogin()

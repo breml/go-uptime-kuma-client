@@ -18,18 +18,28 @@ import (
 //
 // Against a 2.x server, see AuthSchemeSocket, the server only unauthenticates
 // the connection: the session token stays valid and SessionToken keeps
-// returning it, because the server keeps no state for it. A password change
-// is the only way to retire a 2.x token. The server rate limits the command
-// together with the logins, which fails it with ErrRateLimited.
+// returning it, because the server keeps no state for it, see WithSessionToken
+// for what retires a 2.x token. The server rate limits the command together
+// with the password logins, which fails it with ErrRateLimited. A connection
+// that is already lost is no longer authenticated, so there SignOut only
+// disconnects.
 //
 // A client without a session token has no session to end: one the server
 // logged in by itself (authentication disabled), one created without
 // credentials, and one authenticated by WithAPIKey. SignOut only disconnects
 // such a client.
 //
-// A sign out that fails leaves the client connected and authenticated, so the
-// call can be retried. Disconnect, in contrast, never ends the session: a
-// caller that persisted the token for the next run keeps it alive that way.
+// A sign out the server refused leaves the client connected and authenticated,
+// so the call can be retried. One whose answer never came (the context ended,
+// the connection was lost) leaves the client connected too, but the server may
+// have ended the session already: a 3.x token may then be revoked although
+// SessionToken still returns it, and a 2.x connection may be unauthenticated
+// until a Resync. Retrying the call is safe in either case. Once the session
+// ended, SignOut always disconnects; an error from closing the connection then
+// says so, and the client is closed.
+//
+// Disconnect, in contrast, never ends the session: a caller that persisted the
+// token for the next run keeps it alive that way.
 func (c *Client) SignOut(ctx context.Context) error {
 	if c.isClosed() {
 		return fmt.Errorf("sign out: %w", errClientClosed)
@@ -55,7 +65,12 @@ func (c *Client) SignOut(ctx context.Context) error {
 		}
 	}
 
-	return c.Disconnect()
+	err = c.Disconnect()
+	if err != nil {
+		return fmt.Errorf("sign out: session ended, but closing the connection failed: %w", err)
+	}
+
+	return nil
 }
 
 // endSession ends the session the client holds a token for, see
@@ -64,7 +79,7 @@ func (c *Client) SignOut(ctx context.Context) error {
 // A 3.x server revokes the session cookie, which the client then drops along
 // with the token. A 2.x server has a logout command, which unauthenticates the
 // connection and acks with no arguments; a refusal by the rate limiter is the
-// only answer that carries any.
+// only answer that carries any. A lost 2.x connection has nothing left to end.
 func (c *Client) endSession(ctx context.Context) error {
 	if c.scheme == AuthSchemeHTTP {
 		err := c.auth.signOut(ctx)
@@ -78,7 +93,12 @@ func (c *Client) endSession(ctx context.Context) error {
 		return nil
 	}
 
-	arguments, err := emitRawAckOn(ctx, c.currentConn(), "logout")
+	conn := c.currentConn()
+	if conn.isLost() {
+		return nil
+	}
+
+	arguments, err := emitRawAckOn(ctx, conn, "logout")
 	if err != nil {
 		return err
 	}

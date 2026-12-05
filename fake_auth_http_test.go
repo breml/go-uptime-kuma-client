@@ -512,9 +512,16 @@ func (s *fakeAckServer) serveGetSession(w http.ResponseWriter, r *http.Request) 
 
 // serveSignOut answers the sign-out of a 3.x server, the way better-auth does:
 // it forgets the session the cookie names and answers with a cookie that
-// clears it.
+// clears it. A rate limited one revokes nothing.
 func (s *fakeAckServer) serveSignOut(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
+	if s.logoutRateLimited {
+		s.mu.Unlock()
+		rateLimited(w)
+
+		return
+	}
+
 	s.signOuts++
 
 	cookie, err := r.Cookie(fakeSessionCookie)

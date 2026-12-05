@@ -62,7 +62,7 @@
 // [Client.Disconnect] leaves the session alive for the token to be used again.
 // [Client.SignOut] ends it instead, which on a 3.x server is how a token is
 // retired before it expires. A 2.x server keeps no state for a token, so there
-// it stays valid until the password changes.
+// it stays valid, see [WithSessionToken] for what invalidates it.
 //
 // A server with authentication disabled logs the client in by itself, so it
 // takes no credentials at all:

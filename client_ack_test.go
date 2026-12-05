@@ -206,8 +206,9 @@ type fakeAckServer struct {
 	requests []fakeRequest
 	// signOuts counts the sign-outs, see signOutCount, and revokedSessions are
 	// the session cookies a 3.x sign-out revoked, which the fake refuses from
-	// then on. logoutRateLimited answers the logout command of a 2.x server the
-	// way its rate limiter refuses one.
+	// then on. logoutRateLimited refuses the sign-out the way the rate limiter
+	// does: the logout command of a 2.x server, see logoutAck, and the HTTP
+	// sign-out of a 3.x server, see serveSignOut.
 	signOuts          int
 	revokedSessions   map[string]struct{}
 	logoutRateLimited bool

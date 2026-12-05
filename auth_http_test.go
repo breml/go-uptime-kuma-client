@@ -731,6 +731,56 @@ func TestSignOutHTTP(t *testing.T) {
 		require.ErrorIs(t, err, kuma.ErrInvalidSessionToken, "get-session answers null for the revoked token")
 	})
 
+	t.Run("a refused sign out keeps the session and can be retried", func(t *testing.T) {
+		fake, url := newHTTPAuthFake(t)
+		fake.setLogoutRateLimited(true)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		client, err := kuma.New(ctx, url, "admin", "admin1", kuma.WithConnectTimeout(5*time.Second))
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = client.Disconnect() })
+
+		token := client.SessionToken()
+
+		err = client.SignOut(ctx)
+		require.ErrorIs(t, err, kuma.ErrRateLimited)
+		require.Equal(t, 0, fake.signOutCount())
+		require.Equal(t, token, client.SessionToken(), "the token stays with the client")
+
+		other, err := kuma.New(
+			ctx,
+			url,
+			"",
+			"",
+			kuma.WithSessionToken(token),
+			kuma.WithConnectTimeout(5*time.Second),
+		)
+		require.NoError(t, err, "the session is still alive on the server")
+		require.NoError(t, other.Disconnect())
+
+		require.NoError(t, client.Resync(ctx), "the client is still connected")
+
+		fake.setLogoutRateLimited(false)
+
+		require.NoError(t, client.SignOut(ctx), "the sign out can be retried")
+		require.Equal(t, 1, fake.signOutCount())
+		require.Empty(t, client.SessionToken())
+
+		again, err := kuma.New(
+			ctx,
+			url,
+			"",
+			"",
+			kuma.WithSessionToken(token),
+			kuma.WithConnectTimeout(5*time.Second),
+		)
+		require.Nil(t, again)
+		require.ErrorIs(t, err, kuma.ErrInvalidSessionToken, "the retry sent the cookie the jar kept")
+	})
+
 	t.Run("a client the server logged in by itself only disconnects", func(t *testing.T) {
 		fake, url := newHTTPAuthFake(t)
 		fake.setAutoLogin()
