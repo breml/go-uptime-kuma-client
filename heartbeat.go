@@ -10,13 +10,21 @@ import (
 	"github.com/breml/go-uptime-kuma-client/monitor"
 )
 
-// ErrInvalidPeriod is returned by GetMonitorBeats for a period that is not
-// positive.
-var ErrInvalidPeriod = errors.New("period must be positive")
+var (
+	// ErrInvalidPeriod is returned by GetMonitorBeats for a period that is not
+	// positive.
+	ErrInvalidPeriod = errors.New("period must be positive")
+
+	// ErrInvalidPage is returned by GetImportantHeartbeats for a negative
+	// offset or a count that is not positive.
+	ErrInvalidPage = errors.New("offset must not be negative and count must be positive")
+)
 
 // GetMonitorBeats returns the heartbeats of the monitor from the last period,
-// oldest first. The server only accepts whole hours, so period is rounded up to
-// the next hour. A monitor that does not exist has no heartbeats.
+// oldest first. The server counts the period in hours, which SQLite takes with
+// a fraction and MariaDB rounds, so period is sent rounded up to whole hours
+// for both to read it the same. A monitor that does not exist has no
+// heartbeats: the result is empty, not an error.
 func (c *Client) GetMonitorBeats(
 	ctx context.Context,
 	monitorID int64,
@@ -27,7 +35,7 @@ func (c *Client) GetMonitorBeats(
 	}
 
 	var response struct {
-		Data []monitor.Heartbeat `json:"data"`
+		Data *[]monitor.Heartbeat `json:"data"`
 	}
 
 	err := c.syncEmitDecoded(ctx, "getMonitorBeats", &response, monitorID, periodHours(period))
@@ -35,10 +43,13 @@ func (c *Client) GetMonitorBeats(
 		return nil, fmt.Errorf("get monitor beats: %w", err)
 	}
 
-	return response.Data, nil
+	if response.Data == nil {
+		return nil, fmt.Errorf("get monitor beats: %w", errAckWithout("getMonitorBeats", "data"))
+	}
+
+	return *response.Data, nil
 }
 
-// periodHours rounds period up to whole hours.
 func periodHours(period time.Duration) int64 {
 	hours := int64(period / time.Hour)
 	if period%time.Hour != 0 {
@@ -48,12 +59,12 @@ func periodHours(period time.Duration) int64 {
 	return hours
 }
 
-// GetImportantHeartbeatCount returns the number of important heartbeats, the
-// status changes, of the monitor. A nil monitorID counts those of all
-// monitors.
+// GetImportantHeartbeatCount returns the number of important heartbeats of the
+// monitor, the ones Uptime Kuma lists as events, see monitor.Heartbeat. A nil
+// monitorID counts those of all monitors.
 func (c *Client) GetImportantHeartbeatCount(ctx context.Context, monitorID *int64) (int, error) {
 	var response struct {
-		Count int `json:"count"`
+		Count *int `json:"count"`
 	}
 
 	err := c.syncEmitDecoded(ctx, "monitorImportantHeartbeatListCount", &response, optionalID(monitorID))
@@ -61,21 +72,32 @@ func (c *Client) GetImportantHeartbeatCount(ctx context.Context, monitorID *int6
 		return 0, fmt.Errorf("get important heartbeat count: %w", err)
 	}
 
-	return response.Count, nil
+	if response.Count == nil {
+		return 0, fmt.Errorf(
+			"get important heartbeat count: %w",
+			errAckWithout("monitorImportantHeartbeatListCount", "count"),
+		)
+	}
+
+	return *response.Count, nil
 }
 
-// GetImportantHeartbeats returns a page of the important heartbeats, the status
-// changes, of the monitor, newest first: count heartbeats, skipping the first
-// offset. A nil monitorID pages through those of all monitors, see
-// GetImportantHeartbeatCount for the total.
+// GetImportantHeartbeats returns a page of the important heartbeats of the
+// monitor, the ones Uptime Kuma lists as events, newest first: count
+// heartbeats, skipping the first offset. A nil monitorID pages through those of
+// all monitors, see GetImportantHeartbeatCount for the total.
 func (c *Client) GetImportantHeartbeats(
 	ctx context.Context,
 	monitorID *int64,
 	offset int,
 	count int,
 ) ([]monitor.Heartbeat, error) {
+	if offset < 0 || count <= 0 {
+		return nil, fmt.Errorf("get important heartbeats: %w: offset %d, count %d", ErrInvalidPage, offset, count)
+	}
+
 	var response struct {
-		Data []monitor.Heartbeat `json:"data"`
+		Data *[]monitor.Heartbeat `json:"data"`
 	}
 
 	err := c.syncEmitDecoded(
@@ -90,7 +112,14 @@ func (c *Client) GetImportantHeartbeats(
 		return nil, fmt.Errorf("get important heartbeats: %w", err)
 	}
 
-	return response.Data, nil
+	if response.Data == nil {
+		return nil, fmt.Errorf(
+			"get important heartbeats: %w",
+			errAckWithout("monitorImportantHeartbeatListPaged", "data"),
+		)
+	}
+
+	return *response.Data, nil
 }
 
 // ClearEvents clears the events of the monitor: its heartbeats remain, but
@@ -105,8 +134,8 @@ func (c *Client) ClearEvents(ctx context.Context, monitorID int64) error {
 }
 
 // ClearHeartbeats deletes all heartbeats of the monitor together with its
-// uptime statistics. An active monitor is restarted, so it records a new
-// heartbeat right away.
+// uptime statistics. An active monitor is restarted and, unless it is a push
+// monitor, records a new heartbeat right away.
 func (c *Client) ClearHeartbeats(ctx context.Context, monitorID int64) error {
 	_, err := c.syncEmit(ctx, "clearHeartbeats", monitorID)
 	if err != nil {
@@ -125,6 +154,10 @@ func (c *Client) ClearStatistics(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+func errAckWithout(command string, key string) error {
+	return fmt.Errorf("%s: ack without %s", command, key)
 }
 
 // optionalID is the argument for a command that reads a null ID as all.

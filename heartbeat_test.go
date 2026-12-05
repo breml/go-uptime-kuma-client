@@ -33,7 +33,7 @@ func (s *fakeAckServer) receivedCommandFrames(command string) []string {
 }
 
 // answerCommand answers a command a test configured with setCommandAnswer and
-// records the frame it came in.
+// records the frame it came in. It reports whether it answered.
 func (s *fakeAckServer) answerCommand(session *fakeSession, ackID string, payload string) bool {
 	var frame []json.RawMessage
 
@@ -231,6 +231,64 @@ func TestClearHeartbeatCommands(t *testing.T) {
 	require.Equal(t, []string{`["clearEvents",7]`}, fake.receivedCommandFrames("clearEvents"))
 	require.Equal(t, []string{`["clearHeartbeats",8]`}, fake.receivedCommandFrames("clearHeartbeats"))
 	require.Equal(t, []string{`["clearStatistics"]`}, fake.receivedCommandFrames("clearStatistics"))
+}
+
+func TestGetImportantHeartbeatsRejectsInvalidPage(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeAckServer{messages: make(chan []byte, 32)}
+	kumaClient := newFakeAckClient(t, fake)
+
+	fake.setCommandAnswer("monitorImportantHeartbeatListPaged", `{"ok":true,"data":[]}`)
+
+	for _, page := range []struct{ offset, count int }{{-1, 10}, {0, 0}, {0, -1}} {
+		_, err := kumaClient.GetImportantHeartbeats(t.Context(), nil, page.offset, page.count)
+		require.ErrorIs(t, err, kuma.ErrInvalidPage, "offset %d, count %d", page.offset, page.count)
+	}
+
+	require.Empty(t, fake.receivedCommandFrames("monitorImportantHeartbeatListPaged"),
+		"nothing is sent for an invalid page")
+}
+
+func TestHeartbeatReadsRejectAckWithoutResult(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeAckServer{messages: make(chan []byte, 32)}
+	kumaClient := newFakeAckClient(t, fake)
+
+	monitorID := int64(7)
+
+	tests := []struct {
+		command string
+		key     string
+		call    func(ctx context.Context) error
+	}{
+		{"getMonitorBeats", "data", func(ctx context.Context) error {
+			_, err := kumaClient.GetMonitorBeats(ctx, monitorID, time.Hour)
+			return err
+		}},
+		{"monitorImportantHeartbeatListCount", "count", func(ctx context.Context) error {
+			_, err := kumaClient.GetImportantHeartbeatCount(ctx, &monitorID)
+			return err
+		}},
+		{"monitorImportantHeartbeatListPaged", "data", func(ctx context.Context) error {
+			_, err := kumaClient.GetImportantHeartbeats(ctx, &monitorID, 0, 10)
+			return err
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.command, func(t *testing.T) {
+			t.Parallel()
+
+			for _, ack := range []string{`{"ok":true}`, `{"ok":true,"` + tc.key + `":null}`} {
+				fake.setCommandAnswer(tc.command, ack)
+
+				err := tc.call(t.Context())
+				require.ErrorContains(t, err, tc.command+": ack without "+tc.key, "ack %s", ack)
+			}
+		})
+	}
 }
 
 func TestHeartbeatCommandErrors(t *testing.T) {

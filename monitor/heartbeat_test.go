@@ -93,17 +93,32 @@ func TestHeartbeatUnmarshal(t *testing.T) {
 func TestHeartbeatUnmarshalErrors(t *testing.T) {
 	t.Parallel()
 
-	for name, data := range map[string]string{
-		"time":      `{"monitorID":3,"status":1,"time":"yesterday"}`,
-		"important": `{"monitorID":3,"status":1,"time":"2026-12-05 10:00:00","important":2}`,
-	} {
-		t.Run(name, func(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		want string
+	}{
+		{"time", `{"monitorID":3,"status":1,"time":"yesterday"}`, `unsupported time "yesterday"`},
+		{
+			"important",
+			`{"monitorID":3,"status":1,"time":"2026-12-05 10:00:00","important":2}`,
+			"unsupported important 2",
+		},
+		{"missing status", `{"monitorID":3,"time":"2026-12-05 10:00:00"}`, "missing status"},
+		{"null status", `{"monitorID":3,"status":null,"time":"2026-12-05 10:00:00"}`, "missing status"},
+		{"missing monitor ID", `{"status":1,"time":"2026-12-05 10:00:00"}`, "missing monitor ID"},
+		{"missing time", `{"monitorID":3,"status":1}`, "missing time"},
+		{"null time", `{"monitor_id":3,"status":1,"time":null}`, "missing time"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			var beat monitor.Heartbeat
 
-			err := json.Unmarshal([]byte(data), &beat)
-			require.ErrorContains(t, err, name)
+			err := json.Unmarshal([]byte(tc.data), &beat)
+			require.ErrorContains(t, err, tc.want)
 		})
 	}
 }

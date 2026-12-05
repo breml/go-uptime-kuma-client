@@ -3,24 +3,25 @@ package monitor
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"time"
 )
 
-// HeartbeatStatus is the outcome of a check.
+// HeartbeatStatus is the outcome of a check, with the numbers the server uses.
 type HeartbeatStatus int
 
 const (
 	// HeartbeatDown is a failed check.
-	HeartbeatDown HeartbeatStatus = iota
+	HeartbeatDown HeartbeatStatus = 0
 	// HeartbeatUp is a successful check.
-	HeartbeatUp
+	HeartbeatUp HeartbeatStatus = 1
 	// HeartbeatPending is a failed check the monitor still retries.
-	HeartbeatPending
+	HeartbeatPending HeartbeatStatus = 2
 	// HeartbeatMaintenance is a check skipped for a maintenance window.
-	HeartbeatMaintenance
+	HeartbeatMaintenance HeartbeatStatus = 3
 )
 
 // String returns the name of the status.
@@ -45,9 +46,9 @@ func (s HeartbeatStatus) String() string {
 
 // Heartbeat is the stored result of one check of a monitor.
 //
-// Uptime Kuma answers with two shapes, the raw heartbeat table rows
-// (monitor_id, important as 0/1) and the serialized heartbeat (monitorID);
-// both decode into this type.
+// Uptime Kuma answers with two shapes that differ in the key of the monitor ID,
+// monitor_id in the raw heartbeat table rows and monitorID in the serialized
+// heartbeat; both decode into this type.
 type Heartbeat struct {
 	MonitorID int64
 	Status    HeartbeatStatus
@@ -57,17 +58,19 @@ type Heartbeat struct {
 	// Ping is the response time in milliseconds, nil when the check measured
 	// none.
 	Ping *float64
-	// Important marks a change of status, an event in the web interface.
+	// Important marks an event in the web interface: the first heartbeat of
+	// the monitor and a change to or from down or maintenance, but not one
+	// between up and pending.
 	Important bool
-	// Duration is the time since the previous heartbeat of the monitor, in
-	// whole seconds.
+	// Duration is the time since the previous push, in whole seconds, for a
+	// push monitor; zero for every other monitor type.
 	Duration time.Duration
 	Retries  int
 }
 
-// heartbeatTimeLayouts are the forms the server sends a heartbeat time in: the
-// UTC datetime without a zone that SQLite stores, and ISO 8601 for a database
-// driver that returns a date. A fractional second is accepted by both.
+// heartbeatTimeLayouts are the forms a heartbeat time is decoded from: the UTC
+// datetime without a zone the server sends, and RFC 3339 as MarshalJSON writes
+// it. A fractional second is accepted by both.
 //
 //nolint:gochecknoglobals // fixed table.
 var heartbeatTimeLayouts = []string{
@@ -76,18 +79,20 @@ var heartbeatTimeLayouts = []string{
 }
 
 type heartbeatJSON struct {
-	MonitorID    *int64          `json:"monitorID"`
-	MonitorIDRaw *int64          `json:"monitor_id"`
-	Status       HeartbeatStatus `json:"status"`
-	Time         string          `json:"time"`
-	Msg          *string         `json:"msg"`
-	Ping         *float64        `json:"ping"`
-	Important    json.RawMessage `json:"important"`
-	Duration     *float64        `json:"duration"`
-	Retries      *int            `json:"retries"`
+	MonitorID    *int64           `json:"monitorID"`
+	MonitorIDRaw *int64           `json:"monitor_id"`
+	Status       *HeartbeatStatus `json:"status"`
+	Time         string           `json:"time"`
+	Msg          *string          `json:"msg"`
+	Ping         *float64         `json:"ping"`
+	Important    json.RawMessage  `json:"important"`
+	Duration     *float64         `json:"duration"`
+	Retries      *int             `json:"retries"`
 }
 
-// UnmarshalJSON decodes a heartbeat in either shape the server sends.
+// UnmarshalJSON decodes a heartbeat in either shape the server sends. The
+// monitor ID, status and time are required, since a heartbeat without them is
+// not one the server sends.
 func (h *Heartbeat) UnmarshalJSON(data []byte) error {
 	var raw heartbeatJSON
 
@@ -96,8 +101,12 @@ func (h *Heartbeat) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("unmarshal heartbeat: %w", err)
 	}
 
+	if raw.Status == nil {
+		return errors.New("unmarshal heartbeat: missing status")
+	}
+
 	beat := Heartbeat{
-		Status: raw.Status,
+		Status: *raw.Status,
 		Ping:   raw.Ping,
 	}
 
@@ -109,6 +118,7 @@ func (h *Heartbeat) UnmarshalJSON(data []byte) error {
 		beat.MonitorID = *raw.MonitorIDRaw
 
 	default:
+		return errors.New("unmarshal heartbeat: missing monitor ID")
 	}
 
 	beat.Time, err = parseHeartbeatTime(raw.Time)
@@ -138,8 +148,8 @@ func (h *Heartbeat) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MarshalJSON encodes the heartbeat in the serialized shape of the server, so
-// that it decodes again with UnmarshalJSON.
+// MarshalJSON encodes the heartbeat with the keys of the serialized shape of
+// the server, so that it decodes again with UnmarshalJSON.
 func (h Heartbeat) MarshalJSON() ([]byte, error) {
 	data, err := json.Marshal(map[string]any{
 		"monitorID": h.MonitorID,
@@ -160,7 +170,7 @@ func (h Heartbeat) MarshalJSON() ([]byte, error) {
 
 func parseHeartbeatTime(value string) (time.Time, error) {
 	if value == "" {
-		return time.Time{}, nil
+		return time.Time{}, errors.New("unmarshal heartbeat: missing time")
 	}
 
 	for _, layout := range heartbeatTimeLayouts {

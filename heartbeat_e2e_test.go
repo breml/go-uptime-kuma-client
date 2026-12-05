@@ -12,7 +12,8 @@ import (
 )
 
 // TestMonitorHeartbeats records heartbeats with a manual monitor, which beats
-// with the status it is given on every start, and reads and clears them.
+// with the status it is given on every start and every interval (60 s here,
+// longer than the test), and reads and clears them.
 func TestMonitorHeartbeats(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -78,7 +79,7 @@ func TestMonitorHeartbeats(t *testing.T) {
 		require.WithinDuration(t, time.Now(), beat.Time, 5*time.Minute)
 	}
 
-	require.True(t, beats[0].Important, "the first heartbeat is a change of status")
+	require.True(t, beats[0].Important, "the first heartbeat of a monitor is important")
 	require.False(t, beats[1].Important, "the restart beats the same status again")
 
 	count, err := client.GetImportantHeartbeatCount(ctx, &monitorID)
