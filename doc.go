@@ -59,6 +59,11 @@
 // client with a password gets when it is refused. On an Uptime Kuma 3.x server
 // it expires, so keep the username and password configured alongside.
 //
+// [Client.Disconnect] leaves the session alive for the token to be used again.
+// [Client.SignOut] ends it instead, which on a 3.x server is how a token is
+// retired before it expires. A 2.x server keeps no state for a token, so there
+// it stays valid, see [WithSessionToken] for what invalidates it.
+//
 // A server with authentication disabled logs the client in by itself, so it
 // takes no credentials at all:
 //

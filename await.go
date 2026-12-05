@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/maldikhan/go.socket.io/socket.io/v5/client/emit"
 )
 
 // sendErrorLostGrace is how long emitOn waits, after a send failed, for the
@@ -22,11 +24,37 @@ func emitAckOn(ctx context.Context, conn *socketConn, command string, args ...an
 	// a closed channel.
 	res := make(chan ackResponse, 1)
 
-	args = append(args, ackOptions(ctx, res)...)
+	return emitAndAwaitAck(ctx, conn, command, res, append(args, ackOptions(ctx, res)...)...)
+}
+
+// emitRawAckOn is emitAckOn for a command whose ack may carry no arguments at
+// all, and returns the arguments undecoded. The typed callback of emitAckOn
+// cannot receive such an ack: the socket.io client drops an ack with fewer
+// arguments than its callback takes, and the caller would wait for it in vain.
+func emitRawAckOn(ctx context.Context, conn *socketConn, command string, args ...any) ([]any, error) {
+	res := make(chan []any, 1)
+
+	args = append(args, emit.WithAck(func(arguments []any) {
+		res <- arguments
+	}))
+
+	return emitAndAwaitAck(ctx, conn, command, res, append(args, ackExpiry(ctx)...)...)
+}
+
+// emitAndAwaitAck emits command on conn with args, which carry the ack
+// callback that delivers on res, and waits for that ack.
+func emitAndAwaitAck[T any](
+	ctx context.Context,
+	conn *socketConn,
+	command string,
+	res <-chan T,
+	args ...any,
+) (T, error) {
+	var none T
 
 	err := emitOn(ctx, conn, command, args...)
 	if err != nil {
-		return ackResponse{}, fmt.Errorf("%s: %w", command, err)
+		return none, fmt.Errorf("%s: %w", command, err)
 	}
 
 	select {
@@ -40,11 +68,11 @@ func emitAckOn(ctx context.Context, conn *socketConn, command string, args ...an
 			return response, nil
 
 		default:
-			return ackResponse{}, fmt.Errorf("%s: %w", command, ErrConnectionLost)
+			return none, fmt.Errorf("%s: %w", command, ErrConnectionLost)
 		}
 
 	case <-ctx.Done():
-		return ackResponse{}, fmt.Errorf("%s: %w", command, contextErr(ctx))
+		return none, fmt.Errorf("%s: %w", command, contextErr(ctx))
 	}
 }
 

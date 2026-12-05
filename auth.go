@@ -124,7 +124,8 @@ var ErrRateLimited = errors.New("too many login attempts, rate limited by the se
 // the session cookie, which expires after seven days without use and on a
 // password change. The server signs it with a secret, UPTIME_KUMA_AUTH_SECRET
 // or else the authSecret it generated into its database configuration, so
-// changing that secret invalidates every token.
+// changing that secret invalidates every token. Client.SignOut revokes a 3.x
+// token on the server; a 2.x token outlives it.
 func WithSessionToken(token string) Option {
 	return func(c *Client) {
 		c.sessionTokenPreset = token

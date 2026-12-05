@@ -284,6 +284,10 @@ func (s *fakeAckServer) acceptsSession(cookie string) bool {
 		return false
 	}
 
+	if _, revoked := s.revokedSessions[cookie]; revoked {
+		return false
+	}
+
 	if _, issued := s.issuedSessions[cookie]; issued {
 		return true
 	}
@@ -373,6 +377,9 @@ func (s *fakeAckServer) serveAuthHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case "/api/auth/get-session":
 		s.serveGetSession(w, r)
+
+	case "/api/auth/sign-out":
+		s.serveSignOut(w, r)
 
 	case "/api/setup":
 		s.runSetup()
@@ -501,6 +508,46 @@ func (s *fakeAckServer) serveGetSession(w http.ResponseWriter, r *http.Request) 
 
 	_, _ = fmt.Fprintf(w, `{"session":{"token":%q},"user":{"username":"admin","twoFactorEnabled":%t}}`,
 		cookie.Value, twoFactor)
+}
+
+// serveSignOut answers the sign-out of a 3.x server, the way better-auth does:
+// it forgets the session the cookie names and answers with a cookie that
+// clears it. A rate limited one revokes nothing.
+func (s *fakeAckServer) serveSignOut(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	if s.logoutRateLimited {
+		s.mu.Unlock()
+		rateLimited(w)
+
+		return
+	}
+
+	s.signOuts++
+
+	cookie, err := r.Cookie(fakeSessionCookie)
+	if err == nil {
+		delete(s.issuedSessions, cookie.Value)
+
+		if s.revokedSessions == nil {
+			s.revokedSessions = map[string]struct{}{}
+		}
+
+		s.revokedSessions[cookie.Value] = struct{}{}
+	}
+
+	s.mu.Unlock()
+
+	http.SetCookie(w, &http.Cookie{Name: fakeSessionCookie, Value: "", Path: "/", MaxAge: -1})
+	_, _ = w.Write([]byte(`{"success":true}`))
+}
+
+// signOutCount returns how often the client signed out, over HTTP on a 3.x
+// fake and with the logout command on a 2.x fake.
+func (s *fakeAckServer) signOutCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.signOuts
 }
 
 // sendAuthModeHTTP states how a connection to a 3.x server is authenticated:

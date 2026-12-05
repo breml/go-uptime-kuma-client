@@ -453,6 +453,13 @@ func (a *betterAuthClient) disableTwoFactor(ctx context.Context, password string
 	return a.post(ctx, "/api/auth/two-factor/disable", map[string]any{"password": password}, nil)
 }
 
+// signOut revokes the session the session cookie in the jar names. The server
+// answers with a cookie that clears it, but the caller drops it from the jar
+// regardless, see clearSessionCookie.
+func (a *betterAuthClient) signOut(ctx context.Context) error {
+	return a.post(ctx, "/api/auth/sign-out", map[string]any{}, nil)
+}
+
 // sessionCookie returns the session cookie the jar holds for the server, or
 // the empty string.
 func (a *betterAuthClient) sessionCookie() string {
