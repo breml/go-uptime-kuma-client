@@ -153,6 +153,9 @@ type fakeAckServer struct {
 	// loginRequiredDelay holds the loginRequired event back, the way a server
 	// that registers its handlers after an await does.
 	loginRequiredDelay time.Duration
+	// sessionDelay holds the session event of a 3.x server back, the way a
+	// server under load does, see sendAuthModeHTTP.
+	sessionDelay time.Duration
 	// twoFactorRequired answers a login without a code the way a server does
 	// for an account with two-factor authentication enabled. twoFactorSecret
 	// is the secret the codes are verified against, replayGuard turns the
@@ -416,6 +419,13 @@ func (s *fakeAckServer) setLoginRequiredDelay(d time.Duration) {
 	defer s.mu.Unlock()
 
 	s.loginRequiredDelay = d
+}
+
+func (s *fakeAckServer) setSessionDelay(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.sessionDelay = d
 }
 
 // setTwoFactorSecret turns two-factor authentication on and verifies the codes

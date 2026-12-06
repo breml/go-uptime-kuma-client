@@ -560,6 +560,7 @@ func (s *fakeAckServer) sendAuthModeHTTP(session *fakeSession) {
 	auto := s.autoLogin
 	strip := s.stripCookie
 	delay := s.loginRequiredDelay
+	sessionDelay := s.sessionDelay
 	setupDelay := s.setupDelay
 	suppressLists := s.suppressLists
 	s.mu.Unlock()
@@ -587,13 +588,27 @@ func (s *fakeAckServer) sendAuthModeHTTP(session *fakeSession) {
 		s.sendTo(session, []byte("42[\"setup\"]\x1e42[\"loginRequired\"]"))
 
 	case auto || s.acceptsSession(cookie) || s.acceptsAPIKey(session.authorization):
-		s.sendTo(session, []byte(`42["session","admin"]`))
+		stateSession := func() {
+			s.sendTo(session, []byte(`42["session","admin"]`))
 
-		// A server that authenticates the connection but resends nothing
-		// leaves a resync waiting, see setSuppressLists.
-		if !suppressLists {
-			s.sendReadyEvents(session)
+			// A server that authenticates the connection but resends
+			// nothing leaves a resync waiting, see setSuppressLists.
+			if !suppressLists {
+				s.sendReadyEvents(session)
+			}
 		}
+
+		if sessionDelay == 0 {
+			stateSession()
+
+			return
+		}
+
+		// Held back out of band, like loginRequired below.
+		go func() {
+			time.Sleep(sessionDelay)
+			stateSession()
+		}()
 
 	default:
 		// Held back out of band so the delay does not stall the request that

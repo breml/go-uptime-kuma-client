@@ -564,6 +564,25 @@ func TestResyncHTTP(t *testing.T) {
 		require.Equal(t, "ok", msg)
 	})
 
+	t.Run("waits for a session the server states late", func(t *testing.T) {
+		fake, url := newHTTPAuthFake(t)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+
+		// Well past the short wait for a server that may state nothing: a
+		// 3.x server under load states the session that late.
+		fake.setSessionDelay(time.Second)
+
+		client, err := kuma.New(ctx, url, "admin", "admin1", kuma.WithConnectTimeout(5*time.Second))
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = client.Disconnect() })
+
+		require.NoError(t, client.Resync(ctx))
+		require.Equal(t, 2, fake.handshakeCount())
+	})
+
 	t.Run("a command in flight finishes before the connection is replaced", func(t *testing.T) {
 		fake, url := newHTTPAuthFake(t)
 
