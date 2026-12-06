@@ -331,8 +331,9 @@ func (c *pollingHTTPClient) send(req *http.Request) (*http.Response, error) {
 const noopPacket = "6"
 
 // discardPoll waits for the answer of a poll the transport gave up on and
-// throws it away. An answer that is more than the noop it is expected to be is
-// logged: its packets do not reach the client.
+// throws it away. An answer other than the noop it is expected to be is
+// logged: a refusal says the server ended the session, and the packets of
+// any other answer do not reach the client.
 func (c *pollingHTTPClient) discardPoll(results <-chan pollResult, cancel context.CancelFunc) {
 	defer cancel()
 
@@ -343,8 +344,14 @@ func (c *pollingHTTPClient) discardPoll(results <-chan pollResult, cancel contex
 
 	defer result.resp.Body.Close()
 
+	if result.resp.StatusCode != http.StatusOK {
+		c.logger.Warnf("a poll the transport gave up on was answered with %s", result.resp.Status)
+
+		return
+	}
+
 	body, err := io.ReadAll(io.LimitReader(result.resp.Body, maxPollingPayloadSize))
-	if err != nil || result.resp.StatusCode != http.StatusOK || string(body) == noopPacket {
+	if err != nil || string(body) == noopPacket {
 		return
 	}
 
