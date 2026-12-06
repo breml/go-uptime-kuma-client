@@ -330,9 +330,6 @@ func (c *pollingHTTPClient) send(req *http.Request) (*http.Response, error) {
 // noopPacket is the engine.io packet the server lets a poll go with.
 const noopPacket = "6"
 
-// maxDiscardedPayloadLog caps how much of a discarded poll's answer is logged.
-const maxDiscardedPayloadLog = 256
-
 // discardPoll waits for the answer of a poll the transport gave up on and
 // throws it away. An answer that is more than the noop it is expected to be is
 // logged: its packets do not reach the client.
@@ -351,11 +348,9 @@ func (c *pollingHTTPClient) discardPoll(results <-chan pollResult, cancel contex
 		return
 	}
 
-	if len(body) > maxDiscardedPayloadLog {
-		body = body[:maxDiscardedPayloadLog]
-	}
-
-	c.logger.Warnf("discarded the answer of a poll the transport gave up on: %q", body)
+	// The packets may carry monitor data or credentials, so only their size
+	// is logged.
+	c.logger.Warnf("discarded the answer of a poll the transport gave up on: %d bytes", len(body))
 }
 
 // cancelOnClose is a response body that ends the context of its request when
