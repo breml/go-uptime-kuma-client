@@ -849,13 +849,6 @@ func New(ctx context.Context, baseURL string, username string, password string, 
 		}
 	}
 
-	conn, err := c.newSocket()
-	if err != nil {
-		return nil, err
-	}
-
-	c.installConn(conn)
-
 	gate := newReadyGate(c.splitReadyEvents())
 
 	listenerID := uuid.New().String()
@@ -864,7 +857,7 @@ func New(ctx context.Context, baseURL string, username string, password string, 
 	}, listenerID)
 	defer c.updates.RemoveListener(listenerID)
 
-	err = c.dial(ctxWithConnectTimeout, conn)
+	conn, err := c.connectSocket(ctxWithConnectTimeout, func(conn *socketConn) { c.installConn(conn) })
 	if err != nil {
 		return nil, err
 	}
@@ -1347,15 +1340,10 @@ func (c *Client) reconnectLocked(ctx context.Context) error {
 		return errClientClosed
 	}
 
-	next, err := c.newSocket()
-	if err != nil {
-		return err
-	}
-
 	dialCtx, cancel := c.connectContext(ctx)
 	defer cancel()
 
-	err = c.dial(dialCtx, next)
+	next, err := c.connectSocket(dialCtx, nil)
 	if err != nil {
 		return err
 	}

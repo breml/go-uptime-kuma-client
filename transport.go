@@ -5,10 +5,12 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	engineio "github.com/maldikhan/go.socket.io/engine.io/v4/client"
@@ -182,13 +184,14 @@ func hideUserinfo(baseURL string) string {
 // onPollingError is called for the errors of the long-polling requests that
 // keep a connection from coming up, but that the library only logs too: a
 // packet that could not be sent, such as the socket.io CONNECT, which is not
-// sent again, and a server certificate other than the pinned one, on any
-// request. It is also called once the connection is up, must not block, and
-// is not called for a request that was cancelled.
+// sent again. It is also called once the connection is up, must not block, and
+// is not called for a request that was cancelled. A server certificate other
+// than the pinned one, on any request, goes to the onMismatch of httpClient,
+// which should be the same function.
 func newSocketIOClient(
 	httpBase *url.URL,
 	logger socketio.Logger,
-	httpClient *http.Client,
+	httpClient *pollingHTTPClient,
 	webSocket *cookieWebSocket,
 	onPollingError func(err error),
 	onClose func(),
@@ -209,7 +212,7 @@ func newSocketIOClient(
 	pollingTransport, err := enginepolling.NewTransport(
 		enginepolling.WithLogger(logger),
 		enginepolling.WithDefaultPinger(time.NewTicker(defaultPollingInterval)),
-		enginepolling.WithHTTPClient(&pollingHTTPClient{Client: httpClient, onMismatch: onPollingError}),
+		enginepolling.WithHTTPClient(httpClient),
 		enginepolling.WithMaxPayloadSize(maxPollingPayloadSize),
 	)
 	if err != nil {
@@ -251,15 +254,70 @@ func newSocketIOClient(
 
 // pollingHTTPClient is the http.Client of the long-polling transport, except
 // that it reports a server certificate other than the pinned one to
-// onMismatch. The library retries a poll that failed and only logs why.
+// onMismatch, and that it does not close a poll the transport cancels.
+//
+// The library retries a poll that failed and only logs why.
+//
+// The library cancels the pending poll when it upgrades to WebSocket, before
+// it opens the WebSocket connection. An engine.io server takes a poll the
+// client closes before it was answered for a transport error and ends the
+// session, and then refuses the upgrade on it: "Session ID unknown". So a
+// poll the transport cancels is given up on, but its request is left open
+// until the server answers it, which it does with a noop once the WebSocket
+// is probed, or until lifetime ends. The upgrade happens before the socket.io
+// CONNECT, so that answer has no socket.io packet to lose.
 type pollingHTTPClient struct {
 	*http.Client
 
 	onMismatch func(err error)
+	lifetime   context.Context
+	logger     socketio.Logger
 }
 
-// Do sends req.
+// pollResult is the outcome of a poll's request.
+type pollResult struct {
+	resp *http.Response
+	err  error
+}
+
+// Do sends req. A GET, which is a poll or the handshake, is left open when
+// its context ends, see pollingHTTPClient.
 func (c *pollingHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodGet {
+		return c.send(req)
+	}
+
+	ctx, cancel := context.WithCancel(c.lifetime)
+
+	results := make(chan pollResult, 1)
+
+	go func() {
+		//nolint:bodyclose // closed by the caller of Do, or by discardPoll.
+		resp, err := c.send(req.WithContext(ctx))
+		results <- pollResult{resp: resp, err: err}
+	}()
+
+	select {
+	case result := <-results:
+		if result.err != nil {
+			cancel()
+
+			return nil, result.err
+		}
+
+		result.resp.Body = &cancelOnClose{ReadCloser: result.resp.Body, cancel: cancel}
+
+		return result.resp, nil
+
+	case <-req.Context().Done():
+		go c.discardPoll(results, cancel)
+
+		return nil, fmt.Errorf("poll: %w", context.Cause(req.Context()))
+	}
+}
+
+// send sends req and reports a pinned certificate mismatch.
+func (c *pollingHTTPClient) send(req *http.Request) (*http.Response, error) {
 	resp, err := c.Client.Do(req)
 	if errors.Is(err, ErrCertificateFingerprintMismatch) {
 		c.onMismatch(err)
@@ -267,6 +325,53 @@ func (c *pollingHTTPClient) Do(req *http.Request) (*http.Response, error) {
 
 	//nolint:wrapcheck // the transport gets the errors of the http.Client as they are.
 	return resp, err
+}
+
+// noopPacket is the engine.io packet the server lets a poll go with.
+const noopPacket = "6"
+
+// maxDiscardedPayloadLog caps how much of a discarded poll's answer is logged.
+const maxDiscardedPayloadLog = 256
+
+// discardPoll waits for the answer of a poll the transport gave up on and
+// throws it away. An answer that is more than the noop it is expected to be is
+// logged: its packets do not reach the client.
+func (c *pollingHTTPClient) discardPoll(results <-chan pollResult, cancel context.CancelFunc) {
+	defer cancel()
+
+	result := <-results
+	if result.err != nil {
+		return
+	}
+
+	defer result.resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(result.resp.Body, maxPollingPayloadSize))
+	if err != nil || result.resp.StatusCode != http.StatusOK || string(body) == noopPacket {
+		return
+	}
+
+	if len(body) > maxDiscardedPayloadLog {
+		body = body[:maxDiscardedPayloadLog]
+	}
+
+	c.logger.Warnf("discarded the answer of a poll the transport gave up on: %q", body)
+}
+
+// cancelOnClose is a response body that ends the context of its request when
+// it is closed.
+type cancelOnClose struct {
+	io.ReadCloser
+
+	cancel context.CancelFunc
+}
+
+// Close closes the body and ends the request's context.
+func (b *cancelOnClose) Close() error {
+	defer b.cancel()
+
+	//nolint:wrapcheck // a response body passes its errors on as they are.
+	return b.ReadCloser.Close()
 }
 
 // pongPacket is the engine.io packet a ping is answered with.
@@ -335,6 +440,24 @@ func (t *asyncPongTransport) SendMessage(message []byte) error {
 	go t.sendPongs()
 
 	return nil
+}
+
+// stopPollingHook, if set, is called before the long-polling transport is
+// stopped. A test uses it to hold the upgrade to WebSocket until a poll is
+// pending, see SetStopPollingHook.
+//
+//nolint:gochecknoglobals // a test seam, set by tests that do not run in parallel.
+var stopPollingHook atomic.Pointer[func()]
+
+// Stop stops the long-polling transport.
+func (t *asyncPongTransport) Stop() error {
+	hook := stopPollingHook.Load()
+	if hook != nil {
+		(*hook)()
+	}
+
+	//nolint:wrapcheck // a transport passes its errors on as they are.
+	return t.enginePollingTransport.Stop()
 }
 
 // sendPongs sends a pong, and another one for as long as one is owed.
@@ -453,15 +576,8 @@ func (w *cookieWebSocket) open(ctx context.Context, target *url.URL, origin *url
 
 	w.headers.apply(config.Header, target)
 
-	conn, err := config.DialContext(ctx)
+	conn, err := dialWebSocket(ctx, config)
 	if err != nil {
-		// A DialError does not unwrap to its cause, such as
-		// ErrCertificateFingerprintMismatch.
-		dialErr, ok := errors.AsType[*websocket.DialError](err)
-		if ok {
-			err = dialErr.Err
-		}
-
 		return fmt.Errorf("dial websocket on %s: %w", target.Host, err)
 	}
 

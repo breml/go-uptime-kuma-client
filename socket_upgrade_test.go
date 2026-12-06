@@ -99,7 +99,7 @@ func TestNewRefusedUpgrade(t *testing.T) {
 	_, err := kuma.New(ctx, url, "user", "password")
 	require.NoError(t, ctx.Err(), "New does not wait for its context")
 	require.ErrorContains(t, err, "dial websocket on ")
-	require.ErrorContains(t, err, "bad status")
+	require.ErrorContains(t, err, `bad status: 502 Bad Gateway: "refused"`)
 
 	requireSocketIOGoroutines(t, before)
 }
@@ -126,7 +126,7 @@ func TestResyncRefusedUpgrade(t *testing.T) {
 	err = kumaClient.Resync(resyncCtx)
 	require.NoError(t, resyncCtx.Err(), "Resync does not wait for its context")
 	require.ErrorContains(t, err, "dial websocket on ")
-	require.ErrorContains(t, err, "bad status")
+	require.ErrorContains(t, err, `bad status: 502 Bad Gateway: "refused"`)
 
 	requireSocketIOGoroutines(t, before)
 
