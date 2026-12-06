@@ -239,9 +239,9 @@ const authBarrierWait = 500 * time.Millisecond
 // how it wants to be authenticated where it has to, see awaitStatedMode.
 //
 // A server under load states it well after authBarrierWait: Uptime Kuma 3.x
-// reads its settings and looks the session up before it says anything, and
-// that took up to a second in a stress test. The bound only matters for a
-// caller without a deadline of its own.
+// reads its settings and looks the session up before it says anything, which
+// can take a second. The bound applies when neither the caller's context nor
+// WithConnectTimeout ends the wait sooner.
 const authStatementWait = 15 * time.Second
 
 // setupEventGrace is how long setupPending waits for a setup event that has not

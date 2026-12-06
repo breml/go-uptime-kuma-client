@@ -458,14 +458,16 @@ func WithLogLevel(level int) Option {
 }
 
 // WithConnectTimeout sets the socket.io client connection timeout.
-// This timeout defines the overall duration, with is allowed for establishing
-// the connection to Uptime Kuma.
+// This timeout defines the overall duration, which is allowed for establishing
+// the connection to Uptime Kuma, in New and in a Resync that reconnects.
 // In the case of autosetup with an uninitialized Uptime Kuma this timeout
 // also includes the time required for the initial setup.
 // It covers the login as well, including the wait for the server to state how
-// it wants to be authenticated. Against an Uptime Kuma 2.x server, one that
-// states nothing is waited for with no more than half of the remaining budget,
-// so the login still has time to run.
+// it wants to be authenticated. When New connects to an Uptime Kuma 2.x
+// server, one that states nothing is waited for with no more than half of the
+// remaining budget, so the login still has time to run. Everywhere else the
+// server has to state it, and is waited for until the timeout ends, for 15
+// seconds at most.
 func WithConnectTimeout(timeout time.Duration) Option {
 	return func(c *Client) {
 		c.socketioClientConnectTimeout = timeout
