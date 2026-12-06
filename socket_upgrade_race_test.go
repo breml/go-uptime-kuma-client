@@ -51,6 +51,14 @@ type upgradeRaceServer struct {
 	// apiKey makes the server an Uptime Kuma 3.x server that takes the client
 	// for authenticated by its API key, so a Resync replaces the connection.
 	apiKey bool
+	// silentUpgrades makes the server take the connection of an upgrade and
+	// never answer the handshake, as a proxy that hangs does. The connections
+	// the client closed are sent to silentClosed.
+	silentUpgrades bool
+	// splitRefusals makes the server send the head and the body of a refused
+	// upgrade apart, as a proxy can.
+	splitRefusals bool
+	silentClosed  chan struct{}
 	// refuseUpgrades is how many more upgrades the server answers as for a
 	// session it no longer knows, whether it does or not.
 	refuseUpgrades int
@@ -191,7 +199,16 @@ func (s *upgradeRaceServer) serveWebSocket(w http.ResponseWriter, r *http.Reques
 	time.Sleep(upgradeGrace)
 
 	s.mu.Lock()
-	session := s.sessions[sid]
+	session, silent, split := s.sessions[sid], s.silentUpgrades, s.splitRefusals
+	s.mu.Unlock()
+
+	if silent {
+		s.serveSilentUpgrade(w)
+
+		return
+	}
+
+	s.mu.Lock()
 
 	if s.refuseUpgrades > 0 {
 		s.refuseUpgrades--
@@ -201,6 +218,12 @@ func (s *upgradeRaceServer) serveWebSocket(w http.ResponseWriter, r *http.Reques
 	}
 
 	s.mu.Unlock()
+
+	if session == nil && split {
+		sessionIDUnknownSplit(w)
+
+		return
+	}
 
 	if session == nil {
 		sessionIDUnknown(w)
@@ -283,6 +306,21 @@ func (s *upgradeRaceServer) serveWebSocket(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+// serveSilentUpgrade takes the connection of an upgrade and reads from it
+// until the client closes it, without answering.
+func (s *upgradeRaceServer) serveSilentUpgrade(w http.ResponseWriter) {
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+
+	defer conn.Close()
+
+	_, _ = io.Copy(io.Discard, conn)
+
+	s.silentClosed <- struct{}{}
+}
+
 func (s *upgradeRaceServer) session(sid string) *upgradeRaceSession {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -305,6 +343,21 @@ func (s *upgradeRaceServer) setUnansweredPolls() {
 	defer s.mu.Unlock()
 
 	s.unansweredPolls = true
+}
+
+func (s *upgradeRaceServer) setSilentUpgrades() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.silentUpgrades = true
+	s.silentClosed = make(chan struct{}, 1)
+}
+
+func (s *upgradeRaceServer) setSplitRefusals() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.splitRefusals = true
 }
 
 func (s *upgradeRaceServer) setAPIKey() {
@@ -385,6 +438,26 @@ func sessionIDUnknown(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html")
 	w.WriteHeader(http.StatusBadRequest)
 	_, _ = w.Write([]byte("Session ID unknown"))
+}
+
+// sessionIDUnknownSplit is sessionIDUnknown with the body sent after the head.
+func sessionIDUnknownSplit(w http.ResponseWriter) {
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+
+	defer conn.Close()
+
+	_, err = conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n" +
+		"Content-Type: text/html\r\nContent-Length: 18\r\n\r\n"))
+	if err != nil {
+		return
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	_, _ = conn.Write([]byte("Session ID unknown"))
 }
 
 // TestNewUpgradeKeepsPendingPoll covers the upgrade to WebSocket against a
@@ -502,6 +575,29 @@ func TestUnansweredPollEndsWithFailedConnect(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond, "the polls are closed with their connections")
 }
 
+// TestNewUpgradeHandshakeTimeout covers an upgrade whose handshake the server
+// never answers: New fails at its connect timeout, and the connection of the
+// handshake is closed rather than left waiting for good.
+func TestNewUpgradeHandshakeTimeout(t *testing.T) {
+	t.Parallel()
+
+	server, url := newUpgradeRaceServer(t)
+	server.setSilentUpgrades()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	_, err := kuma.New(ctx, url, "", "", kuma.WithConnectTimeout(500*time.Millisecond))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, ctx.Err(), "New does not wait for its context")
+
+	select {
+	case <-server.silentClosed:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "the connection of the handshake was not closed")
+	}
+}
+
 // TestNewRetriesUpgradeOnUnknownSession covers a server that forgets the
 // session before the upgrade: New connects once more, with a new session.
 func TestNewRetriesUpgradeOnUnknownSession(t *testing.T) {
@@ -509,6 +605,29 @@ func TestNewRetriesUpgradeOnUnknownSession(t *testing.T) {
 
 	server, url := newUpgradeRaceServer(t)
 	server.setRefuseUpgrades(1)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	kumaClient, err := kuma.New(ctx, url, "", "", kuma.WithConnectTimeout(5*time.Second))
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = kumaClient.Disconnect() })
+
+	handshakes, _ := server.counts()
+	require.Equal(t, 2, handshakes)
+}
+
+// TestNewRetriesUpgradeOnSplitRefusal is
+// TestNewRetriesUpgradeOnUnknownSession for a refusal whose body arrives after
+// its head, as it can behind a proxy: the body it is recognized by is read
+// all the same.
+func TestNewRetriesUpgradeOnSplitRefusal(t *testing.T) {
+	t.Parallel()
+
+	server, url := newUpgradeRaceServer(t)
+	server.setRefuseUpgrades(1)
+	server.setSplitRefusals()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

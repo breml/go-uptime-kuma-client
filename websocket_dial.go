@@ -175,8 +175,9 @@ func (r *handshakeRecorder) stop() {
 }
 
 // statusError returns the error of a handshake the server answered with a
-// status other than 101, from what was recorded of that answer. Of the body,
-// it has what arrived with the head.
+// status other than 101, from what was recorded of that answer. The body is
+// there too, up to maxRecordedHandshake: x/net/websocket closes the response
+// it refuses, which reads the body to its end.
 func (r *handshakeRecorder) statusError() error {
 	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(r.recorded)), nil)
 	if err != nil {
