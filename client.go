@@ -1369,12 +1369,11 @@ func (c *Client) reconnectLocked(ctx context.Context) error {
 		return errClientClosed
 	}
 
-	if old != nil {
-		// Taken out of service at once, so that a list of the old connection
-		// delivered late cannot overwrite what the new one sent, and closed
-		// in the background.
-		c.markClosed(old)
-		c.disconnectOrphan(old)
+	// Taken out of service at once, so that a list of the old connection
+	// delivered late cannot overwrite what the new one sent, and closed in the
+	// background.
+	if old != nil && c.markClosed(old) {
+		go c.closeOrphan(old)
 	}
 
 	return nil

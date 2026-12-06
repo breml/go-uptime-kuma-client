@@ -22,6 +22,8 @@ type upgradeRaceSession struct {
 	// probed is closed once the client probed the WebSocket of the session.
 	probed    chan struct{}
 	probeOnce sync.Once
+	// pendingPolls counts the polls of the session the server holds.
+	pendingPolls int
 }
 
 // upgradeRaceServer is an Uptime Kuma 2.x server with authentication disabled
@@ -43,6 +45,12 @@ type upgradeRaceServer struct {
 	earlyCloses int
 	// pendingPolls counts the polls the server holds.
 	pendingPolls int
+	// unansweredPolls makes the server hold every poll until the client
+	// closes it, as a proxy that holds the noop back does.
+	unansweredPolls bool
+	// apiKey makes the server an Uptime Kuma 3.x server that takes the client
+	// for authenticated by its API key, so a Resync replaces the connection.
+	apiKey bool
 	// refuseUpgrades is how many more upgrades the server answers as for a
 	// session it no longer knows, whether it does or not.
 	refuseUpgrades int
@@ -79,7 +87,18 @@ func (s *upgradeRaceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case r.URL.Path == "/api/auth/ok":
-		http.NotFound(w, r)
+		s.mu.Lock()
+		apiKey := s.apiKey
+		s.mu.Unlock()
+
+		if !apiKey {
+			http.NotFound(w, r)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
 
 	case r.URL.Query().Get("transport") == "websocket":
 		s.serveWebSocket(w, r, sid)
@@ -136,16 +155,24 @@ func (s *upgradeRaceServer) servePoll(w http.ResponseWriter, r *http.Request, si
 
 	s.mu.Lock()
 	s.pendingPolls++
+	session.pendingPolls++
+	probed := session.probed
+
+	if s.unansweredPolls {
+		probed = nil
+	}
+
 	s.mu.Unlock()
 
 	defer func() {
 		s.mu.Lock()
 		s.pendingPolls--
+		session.pendingPolls--
 		s.mu.Unlock()
 	}()
 
 	select {
-	case <-session.probed:
+	case <-probed:
 		_, _ = w.Write([]byte("6"))
 
 	case <-r.Context().Done():
@@ -220,9 +247,18 @@ func (s *upgradeRaceServer) serveWebSocket(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	s.mu.Lock()
+	authMode := `42["autoLogin"]`
+
+	if s.apiKey {
+		authMode = `42["session","admin"]`
+	}
+
+	s.mu.Unlock()
+
 	for _, msg := range []string{
 		`40{"sid":"race-socket"}`,
-		`42["autoLogin"]`,
+		authMode,
 		`42["monitorList",{}]`,
 		`42["notificationList",[]]`,
 		`42["statusPageList",{}]`,
@@ -264,6 +300,27 @@ func (s *upgradeRaceServer) drop() {
 	}
 }
 
+func (s *upgradeRaceServer) setUnansweredPolls() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.unansweredPolls = true
+}
+
+func (s *upgradeRaceServer) setAPIKey() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.apiKey = true
+}
+
+func (s *upgradeRaceServer) heldPolls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.pendingPolls
+}
+
 func (s *upgradeRaceServer) setRefuseUpgrades(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -282,12 +339,12 @@ func (s *upgradeRaceServer) holdUpgradeForPoll(t *testing.T) {
 
 		for time.Now().Before(deadline) {
 			s.mu.Lock()
-			upgrading, pending := s.unprobedSessions(), s.pendingPolls
+			waiting := s.unprobedSessionsWithoutPoll()
 			s.mu.Unlock()
 
 			// Not an upgrade on this server, but a close, or another test's
-			// connection.
-			if upgrading == 0 || pending > 0 {
+			// connection, or the poll is pending.
+			if waiting == 0 {
 				return
 			}
 
@@ -296,16 +353,18 @@ func (s *upgradeRaceServer) holdUpgradeForPoll(t *testing.T) {
 	}))
 }
 
-// unprobedSessions counts the sessions whose WebSocket was not probed yet. The
-// caller holds s.mu.
-func (s *upgradeRaceServer) unprobedSessions() int {
+// unprobedSessionsWithoutPoll counts the sessions whose WebSocket was not
+// probed yet and that have no poll pending. The caller holds s.mu.
+func (s *upgradeRaceServer) unprobedSessionsWithoutPoll() int {
 	count := 0
 
 	for _, session := range s.sessions {
 		select {
 		case <-session.probed:
 		default:
-			count++
+			if session.pendingPolls == 0 {
+				count++
+			}
 		}
 	}
 
@@ -384,6 +443,63 @@ func TestResyncUpgradeKeepsPendingPoll(t *testing.T) {
 	handshakes, earlyCloses := server.counts()
 	require.Equal(t, 1+resyncs, handshakes, "reconnected without a retry")
 	require.Zero(t, earlyCloses, "no poll was closed before it was answered")
+}
+
+// TestUnansweredPollEndsWithConnection covers a poll left open across the
+// upgrade that the server never answers: it is closed with the connection it
+// belongs to, on a Resync that replaces it and on Disconnect, instead of
+// staying open for the life of the client.
+//
+//nolint:paralleltest // see TestNewUpgradeKeepsPendingPoll.
+func TestUnansweredPollEndsWithConnection(t *testing.T) {
+	server, url := newUpgradeRaceServer(t)
+	server.setUnansweredPolls()
+	server.setAPIKey()
+	server.holdUpgradeForPoll(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	kumaClient, err := kuma.New(ctx, url, "", "",
+		kuma.WithAPIKey("key"), kuma.WithConnectTimeout(5*time.Second))
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = kumaClient.Disconnect() })
+
+	require.Equal(t, 1, server.heldPolls(), "the poll of the upgrade is left open")
+
+	require.NoError(t, kumaClient.Resync(ctx))
+
+	require.Eventually(t, func() bool {
+		return server.heldPolls() == 1
+	}, 5*time.Second, 10*time.Millisecond, "the poll of the replaced connection is closed")
+
+	require.NoError(t, kumaClient.Disconnect())
+
+	require.Eventually(t, func() bool {
+		return server.heldPolls() == 0
+	}, 5*time.Second, 10*time.Millisecond, "the poll is closed with its connection")
+}
+
+// TestUnansweredPollEndsWithFailedConnect is
+// TestUnansweredPollEndsWithConnection for a connection New gives up on.
+//
+//nolint:paralleltest // see TestNewUpgradeKeepsPendingPoll.
+func TestUnansweredPollEndsWithFailedConnect(t *testing.T) {
+	server, url := newUpgradeRaceServer(t)
+	server.setUnansweredPolls()
+	server.setRefuseUpgrades(2)
+	server.holdUpgradeForPoll(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	_, err := kuma.New(ctx, url, "", "", kuma.WithConnectTimeout(5*time.Second))
+	require.ErrorContains(t, err, `bad status: 400 Bad Request: "Session ID unknown"`)
+
+	require.Eventually(t, func() bool {
+		return server.heldPolls() == 0
+	}, 5*time.Second, 10*time.Millisecond, "the polls are closed with their connections")
 }
 
 // TestNewRetriesUpgradeOnUnknownSession covers a server that forgets the

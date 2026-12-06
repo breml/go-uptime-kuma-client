@@ -525,6 +525,12 @@ func (c *Client) teardown(conn *socketConn) error {
 		return nil
 	}
 
+	return conn.close()
+}
+
+// close closes conn, which the caller took out of service with markClosed, see
+// teardown.
+func (conn *socketConn) close() error {
 	conn.cancel()
 
 	err := conn.socket.Close()
@@ -540,11 +546,19 @@ func (c *Client) teardown(conn *socketConn) error {
 // message loop to wind down, and the caller it would block is on its way out.
 func (c *Client) disconnectOrphan(conn *socketConn) {
 	go func() {
-		err := c.teardown(conn)
-		if err != nil {
-			c.socketioLogger.Warnf("disconnect orphaned connection: %s", err)
+		if c.markClosed(conn) {
+			c.closeOrphan(conn)
 		}
 	}()
+}
+
+// closeOrphan closes conn, which the caller took out of service with
+// markClosed and holds no handle to, see disconnectOrphan.
+func (c *Client) closeOrphan(conn *socketConn) {
+	err := conn.close()
+	if err != nil {
+		c.socketioLogger.Warnf("disconnect orphaned connection: %s", err)
+	}
 }
 
 // connectionLost marks conn lost after it dropped for good, see
