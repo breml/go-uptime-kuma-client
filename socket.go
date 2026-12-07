@@ -51,8 +51,9 @@ func handledEvents() []string {
 type socketConn struct {
 	socket *socketio.Client
 
-	// cancel ends the context the socket was connected with, which is what
-	// stops its transport. It is nil until dial ran.
+	// ctx is the context the socket is connected with, and cancel ends it,
+	// which is what stops its transport.
+	ctx    context.Context
 	cancel context.CancelFunc
 
 	// connectFailed holds the first error that keeps the connection from coming
@@ -111,10 +112,17 @@ func (c *Client) newSocket() (*socketConn, error) {
 	conn.closeAutoLogin = sync.OnceFunc(func() { close(conn.autoLogin) })
 	conn.closeSession = sync.OnceFunc(func() { close(conn.session) })
 
+	conn.ctx, conn.cancel = context.WithCancel(c.baseCtx)
+
 	socket, err := newSocketIOClient(
 		c.httpBase,
 		c.socketioLogger,
-		c.httpClient,
+		&pollingHTTPClient{
+			Client:     c.httpClient,
+			onMismatch: conn.failConnect,
+			lifetime:   conn.ctx,
+			logger:     c.socketioLogger,
+		},
 		&cookieWebSocket{
 			jar:         c.httpClient.Jar,
 			headers:     c.requestHeaderSet,
@@ -125,6 +133,8 @@ func (c *Client) newSocket() (*socketConn, error) {
 		func() { c.connectionLost(conn) },
 	)
 	if err != nil {
+		conn.cancel()
+
 		return nil, err
 	}
 
@@ -352,8 +362,7 @@ func (c *Client) applyEvent(conn *socketConn, event string, apply func(s *state)
 // that returned an error is only ever cancelled, never closed, because the
 // socket.io client's Close blocks forever after a failed Connect.
 func (c *Client) dial(ctx context.Context, conn *socketConn) error {
-	connCtx, cancel := context.WithCancel(c.baseCtx)
-	conn.cancel = cancel
+	connCtx, cancel := conn.ctx, conn.cancel
 
 	// client.Connect returns as soon as the transport is running and the
 	// handshake has been requested; a non-nil error is the real transport
@@ -409,6 +418,37 @@ func (c *Client) dial(ctx context.Context, conn *socketConn) error {
 
 			return fmt.Errorf("connect to server: %w", ctx.Err())
 		}
+	}
+}
+
+// connectSocket makes a new connection and dials it, see dial. install, if
+// not nil, is called with the connection before it is dialed.
+//
+// A WebSocket upgrade refused for a session the server does not know is tried
+// once more on a new connection, see isUpgradeSessionUnknown: an engine.io
+// server ends the session on a poll closed early, so the next session can
+// succeed where this one could not.
+func (c *Client) connectSocket(ctx context.Context, install func(conn *socketConn)) (*socketConn, error) {
+	for attempt := 1; ; attempt++ {
+		conn, err := c.newSocket()
+		if err != nil {
+			return nil, err
+		}
+
+		if install != nil {
+			install(conn)
+		}
+
+		err = c.dial(ctx, conn)
+		if err == nil {
+			return conn, nil
+		}
+
+		if attempt > 1 || !isUpgradeSessionUnknown(err) || ctx.Err() != nil {
+			return nil, err
+		}
+
+		c.socketioLogger.Warnf("connect again, the server lost the session on the upgrade to WebSocket: %s", err)
 	}
 }
 
@@ -485,9 +525,13 @@ func (c *Client) teardown(conn *socketConn) error {
 		return nil
 	}
 
-	if conn.cancel != nil {
-		conn.cancel()
-	}
+	return conn.close()
+}
+
+// close closes conn, which the caller took out of service with markClosed, see
+// teardown.
+func (conn *socketConn) close() error {
+	conn.cancel()
 
 	err := conn.socket.Close()
 	if err != nil {
@@ -502,11 +546,19 @@ func (c *Client) teardown(conn *socketConn) error {
 // message loop to wind down, and the caller it would block is on its way out.
 func (c *Client) disconnectOrphan(conn *socketConn) {
 	go func() {
-		err := c.teardown(conn)
-		if err != nil {
-			c.socketioLogger.Warnf("disconnect orphaned connection: %s", err)
+		if c.markClosed(conn) {
+			c.closeOrphan(conn)
 		}
 	}()
+}
+
+// closeOrphan closes conn, which the caller took out of service with
+// markClosed and holds no handle to, see disconnectOrphan.
+func (c *Client) closeOrphan(conn *socketConn) {
+	err := conn.close()
+	if err != nil {
+		c.socketioLogger.Warnf("disconnect orphaned connection: %s", err)
+	}
 }
 
 // connectionLost marks conn lost after it dropped for good, see
@@ -520,9 +572,7 @@ func (c *Client) disconnectOrphan(conn *socketConn) {
 func (c *Client) connectionLost(conn *socketConn) {
 	conn.closeLost()
 
-	if conn.cancel != nil {
-		conn.cancel()
-	}
+	conn.cancel()
 
 	c.socketioLogger.Warnf("connection to the server lost")
 }

@@ -458,14 +458,16 @@ func WithLogLevel(level int) Option {
 }
 
 // WithConnectTimeout sets the socket.io client connection timeout.
-// This timeout defines the overall duration, with is allowed for establishing
-// the connection to Uptime Kuma.
+// This timeout defines the overall duration, which is allowed for establishing
+// the connection to Uptime Kuma, in New and in a Resync that reconnects.
 // In the case of autosetup with an uninitialized Uptime Kuma this timeout
 // also includes the time required for the initial setup.
-// It covers the login as well, including the short wait for the server to
-// state how it wants to be authenticated. A server that states nothing is
-// waited for with no more than half of the remaining budget, so the login
-// still has time to run.
+// It covers the login as well, including the wait for the server to state how
+// it wants to be authenticated. When New connects to an Uptime Kuma 2.x
+// server, one that states nothing is waited for with no more than half of the
+// remaining budget, so the login still has time to run. Everywhere else the
+// server has to state it, and is waited for until the timeout ends, for 15
+// seconds at most.
 func WithConnectTimeout(timeout time.Duration) Option {
 	return func(c *Client) {
 		c.socketioClientConnectTimeout = timeout
@@ -849,13 +851,6 @@ func New(ctx context.Context, baseURL string, username string, password string, 
 		}
 	}
 
-	conn, err := c.newSocket()
-	if err != nil {
-		return nil, err
-	}
-
-	c.installConn(conn)
-
 	gate := newReadyGate(c.splitReadyEvents())
 
 	listenerID := uuid.New().String()
@@ -864,7 +859,7 @@ func New(ctx context.Context, baseURL string, username string, password string, 
 	}, listenerID)
 	defer c.updates.RemoveListener(listenerID)
 
-	err = c.dial(ctxWithConnectTimeout, conn)
+	conn, err := c.connectSocket(ctxWithConnectTimeout, func(conn *socketConn) { c.installConn(conn) })
 	if err != nil {
 		return nil, err
 	}
@@ -1347,20 +1342,15 @@ func (c *Client) reconnectLocked(ctx context.Context) error {
 		return errClientClosed
 	}
 
-	next, err := c.newSocket()
-	if err != nil {
-		return err
-	}
-
 	dialCtx, cancel := c.connectContext(ctx)
 	defer cancel()
 
-	err = c.dial(dialCtx, next)
+	next, err := c.connectSocket(dialCtx, nil)
 	if err != nil {
 		return err
 	}
 
-	mode, err := next.barrier().awaitMode(dialCtx)
+	mode, err := next.barrier().awaitStatedMode(dialCtx)
 	if err != nil {
 		c.disconnectOrphan(next)
 
@@ -1381,12 +1371,11 @@ func (c *Client) reconnectLocked(ctx context.Context) error {
 		return errClientClosed
 	}
 
-	if old != nil {
-		// Taken out of service at once, so that a list of the old connection
-		// delivered late cannot overwrite what the new one sent, and closed
-		// in the background.
-		c.markClosed(old)
-		c.disconnectOrphan(old)
+	// Taken out of service at once, so that a list of the old connection
+	// delivered late cannot overwrite what the new one sent, and closed in the
+	// background.
+	if old != nil && c.markClosed(old) {
+		go c.closeOrphan(old)
 	}
 
 	return nil

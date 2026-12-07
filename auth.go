@@ -226,13 +226,23 @@ func WithTOTPCode(code func(ctx context.Context) (string, error)) Option {
 // it wants to be authenticated, see authBarrier.
 //
 // The server emits loginRequired or autoLogin as the last thing it does for a
-// new connection, so on a supported server the wait is over in milliseconds. It
-// only elapses in full behind a proxy that drops the event, or against an
-// Uptime Kuma 1.x server, which sends neither and is not supported, see the
-// package documentation. It must not be a hard failure for those - which is
-// also why it never takes more than half of what is left of the caller's
-// deadline, see barrierWaitWithin.
+// new connection, so on an idle server the wait is over in milliseconds. It
+// elapses in full behind a proxy that drops the event, against an Uptime Kuma
+// 1.x server, which sends neither and is not supported, see the package
+// documentation, and against a server under load. It must not be a hard
+// failure for those - which is also why it never takes more than half of what
+// is left of the caller's deadline, see barrierWaitWithin. Where the server has
+// to state it, the client waits longer, see authStatementWait.
 const authBarrierWait = 500 * time.Millisecond
+
+// authStatementWait bounds how long the client waits for the server to state
+// how it wants to be authenticated where it has to, see awaitStatedMode.
+//
+// A server under load states it well after authBarrierWait: Uptime Kuma 3.x
+// reads its settings and looks the session up before it says anything, which
+// can take a second. The bound applies when neither the caller's context nor
+// WithConnectTimeout ends the wait sooner.
+const authStatementWait = 15 * time.Second
 
 // setupEventGrace is how long setupPending waits for a setup event that has not
 // arrived yet, to settle its race with the ack of the login the server rejects
@@ -409,7 +419,13 @@ func unclassifiedLoginError(command string, response ackResponse) error {
 // await reports how the server wants the connection to be authenticated, or
 // authModeUnknown once it is clear that it will not say, see awaitMode.
 func (b authBarrier) await(ctx context.Context) authMode {
-	timer := time.NewTimer(barrierWaitWithin(ctx))
+	return b.awaitWithin(ctx, barrierWaitWithin(ctx))
+}
+
+// awaitWithin is await, which takes a server that has not stated anything
+// within wait for one that will not.
+func (b authBarrier) awaitWithin(ctx context.Context, wait time.Duration) authMode {
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 
 	var mode authMode
@@ -457,8 +473,23 @@ func (b authBarrier) await(ctx context.Context) authMode {
 // whatever the server stated before the drop applies to a connection that is
 // gone.
 func (b authBarrier) awaitMode(ctx context.Context) (authMode, error) {
-	mode := b.await(ctx)
+	return b.modeOrErr(ctx, b.await(ctx))
+}
 
+// awaitStatedMode is awaitMode for a server that states how it wants to be
+// authenticated on every connection: an Uptime Kuma 3.x server, see
+// AuthSchemeHTTP, and on a reconnect any server, see reconnectLocked, since a
+// server that stated nothing on the first connection cannot be reconnected to.
+// For such a server the silence awaitMode cuts short after authBarrierWait is
+// a server under load, so it waits until ctx ends, for authStatementWait at
+// most.
+func (b authBarrier) awaitStatedMode(ctx context.Context) (authMode, error) {
+	return b.modeOrErr(ctx, b.awaitWithin(ctx, authStatementWait))
+}
+
+// modeOrErr reports mode, which await answered, unless the wait was cut short,
+// see awaitMode.
+func (b authBarrier) modeOrErr(ctx context.Context, mode authMode) (authMode, error) {
 	err := ctx.Err()
 	if err != nil {
 		return mode, fmt.Errorf("waiting for the server's auth mode: %w", err)
@@ -759,7 +790,7 @@ func (c *Client) confirmSession(
 	barrier authBarrier,
 	loginErr error,
 ) error {
-	mode, err := barrier.awaitMode(ctx)
+	mode, err := barrier.awaitStatedMode(ctx)
 	if err != nil {
 		return err
 	}

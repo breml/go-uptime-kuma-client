@@ -130,3 +130,14 @@ func (c *Client) addAPIKey(ctx context.Context, name string) (string, error) {
 
 //nolint:gochecknoglobals // see above.
 var ParseFingerprint = parseFingerprint
+
+// SetStopPollingHook sets the function called before a long-polling transport
+// is stopped, for the upgrade to WebSocket or a close, and returns the
+// function that removes it. It is global: a test that sets it does not run in
+// parallel, and the hook has to return at once for a connection that is not
+// the test's own.
+func SetStopPollingHook(hook func()) func() {
+	previous := stopPollingHook.Swap(&hook)
+
+	return func() { stopPollingHook.Store(previous) }
+}

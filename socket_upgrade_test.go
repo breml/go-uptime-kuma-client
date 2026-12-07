@@ -19,8 +19,9 @@ import (
 // server it wraps while offer is set, and answers the upgrade with a 502, as a
 // proxy that does not pass WebSocket connections on does.
 type refusedUpgradeServer struct {
-	next  http.Handler
-	offer atomic.Bool
+	next     http.Handler
+	offer    atomic.Bool
+	upgrades atomic.Int32
 }
 
 func (s *refusedUpgradeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -28,6 +29,7 @@ func (s *refusedUpgradeServer) ServeHTTP(w http.ResponseWriter, r *http.Request)
 
 	switch {
 	case query.Get("transport") == "websocket":
+		s.upgrades.Add(1)
 		http.Error(w, "refused", http.StatusBadGateway)
 
 	case s.offer.Load() && query.Get("transport") == "polling" && query.Get("sid") == "":
@@ -99,7 +101,8 @@ func TestNewRefusedUpgrade(t *testing.T) {
 	_, err := kuma.New(ctx, url, "user", "password")
 	require.NoError(t, ctx.Err(), "New does not wait for its context")
 	require.ErrorContains(t, err, "dial websocket on ")
-	require.ErrorContains(t, err, "bad status")
+	require.ErrorContains(t, err, `bad status: 502 Bad Gateway: "refused"`)
+	require.Equal(t, int32(1), handler.upgrades.Load(), "not retried")
 
 	requireSocketIOGoroutines(t, before)
 }
@@ -126,7 +129,8 @@ func TestResyncRefusedUpgrade(t *testing.T) {
 	err = kumaClient.Resync(resyncCtx)
 	require.NoError(t, resyncCtx.Err(), "Resync does not wait for its context")
 	require.ErrorContains(t, err, "dial websocket on ")
-	require.ErrorContains(t, err, "bad status")
+	require.ErrorContains(t, err, `bad status: 502 Bad Gateway: "refused"`)
+	require.Equal(t, int32(1), handler.upgrades.Load(), "not retried")
 
 	requireSocketIOGoroutines(t, before)
 

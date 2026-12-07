@@ -127,6 +127,18 @@ operations concurrently over a single client):
   `loginRequired` is `ErrAPIKeyRejected`. On 2.x `New` fails with
   `ErrAPIKeyUnsupported`. The key excludes every other credential, and
   `SessionToken()` is empty for such a client.
+- The library cancels the pending long-poll before it upgrades to WebSocket,
+  and engine.io ends a session whose poll the client closes early ("Session ID
+  unknown" on the upgrade). `pollingHTTPClient` gives such a poll up but
+  leaves its request open until the server answers it or the connection ends.
+  `dialWebSocket` (`websocket_dial.go`) reports a refused handshake with its
+  status and body, and `connectSocket()` retries an upgrade refused for an
+  unknown session once on a new connection.
+- `authBarrier` waits 500 ms for the server to state how it wants to be
+  authenticated (`awaitMode`), which tolerates a 2.x server or proxy that
+  states nothing. A 3.x server and every reconnect must state it, and a loaded
+  server can take over a second, so `confirmSession()` and `reconnectLocked()`
+  use `awaitStatedMode()`, which waits up to `authStatementWait`.
 - The socket.io client is single-use, so a reconnect is a new `socketConn` with
   every handler registered again (`newSocket()`); handlers drop events of a
   torn-down connection (`applyEvent()`).
