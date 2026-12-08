@@ -24,10 +24,11 @@ repository.
 This is a Go client library for the Uptime Kuma API using Socket.IO for
 real-time communication.
 
-**Client Design (client.go:52-60)**:
+**Client Design (`Client` in `client.go`)**:
 
 - `Client` struct wraps a Socket.IO client connection
-- Maintains local state cache for monitors and notifications
+- Maintains a local state cache for monitors (with their tags), notifications,
+  maintenance, proxies, Docker hosts and status pages
 - Uses signal-based event system for state updates
 - Protects state with mutex for concurrent access
 - Supports autosetup mode for first-time server initialization
@@ -82,7 +83,9 @@ operations concurrently over a single client):
   Kuma 3.x server, or after a lost connection on either line, replaces the
   socket.io connection, see `reconnectLocked()`,
   under the exclusive side, so no command is emitted on a connection about to
-  be closed. Lock order: list lock, then connection lock, never nested.
+  be closed. Lock order: list lock, then connection lock, never the other way
+  round: code holding the connection lock takes no list lock and calls no
+  command method.
 
 `Resync()` remains the way out of a cache that missed a broadcast anyway.
 
@@ -147,7 +150,18 @@ operations concurrently over a single client):
 
 - Server expects `map[string]bool` format for notification IDs
 - Client uses `[]int64` for NotificationIDs field
-- Conversion happens in monitor CRUD operations (monitor.go:71-75, 98-102)
+- Conversion happens in `CreateMonitor` and `UpdateMonitor` (`monitor.go`)
+
+### Review Rules (`ocr`)
+
+- `.opencodereview/rule.json` maps paths to the checklists in
+  `.opencodereview/rules/*.md` that `ocr` hands to the reviewer; the first
+  matching entry wins.
+- When an invariant in this file, a pinned Uptime Kuma image or a file named in
+  the rules changes, update the matching rule file with it.
+- After renaming or adding a rule file, check the mapping with
+  `ocr rules check <path>`: a rule file `ocr` cannot read only warns on stderr,
+  and the path then silently gets the built-in rule alone.
 
 ### Integration Tests
 
@@ -166,7 +180,8 @@ operations concurrently over a single client):
 
 ### Directory Structure
 
-- `.scratch/uptime-kuma/`: Copy of Uptime Kuma source code for reference
+- `.scratch/uptime-kuma/`: Git checkout of Uptime Kuma at the 3.x tag pinned in
+  CI, for reference (`git show <2.x tag>:<path>` reads the 2.x side)
 - `.scratch/`: Temporary code for experiments (not linted, tested, or committed)
 
 ## Code Style & Conventions
