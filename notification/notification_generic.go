@@ -81,6 +81,10 @@ func (n *Generic) UnmarshalJSON(data []byte) error {
 // MarshalJSON marshals a notification into a JSON byte slice.
 func (n Generic) MarshalJSON() ([]byte, error) {
 	details := maps.Clone(n.GenericDetails)
+	if details == nil {
+		details = make(GenericDetails, 1)
+	}
+
 	details["type"] = n.TypeName
 
 	return marshalJSON(n.Base, details)
