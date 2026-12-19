@@ -56,3 +56,23 @@ func TestNotificationGeneric_String(t *testing.T) {
 		})
 	}
 }
+
+func TestNotificationGeneric_MarshalJSONNilDetails(t *testing.T) {
+	noti := notification.Generic{
+		Base: notification.Base{
+			ID:       1,
+			Name:     "x",
+			IsActive: true,
+		},
+		TypeName: "webhook",
+	}
+
+	data, err := json.Marshal(noti)
+	require.NoError(t, err)
+
+	require.JSONEq(
+		t,
+		`{"active":true,"applyExisting":false,"id":1,"isDefault":false,"name":"x","type":"webhook","userId":0}`,
+		string(data),
+	)
+}
