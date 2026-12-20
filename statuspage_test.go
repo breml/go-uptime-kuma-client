@@ -2,11 +2,13 @@ package kuma_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	kuma "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/monitor"
 	"github.com/breml/go-uptime-kuma-client/statuspage"
 )
@@ -198,75 +200,237 @@ func TestClient_StatusPageIncidents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
-	var err error
-
 	slug := "test-status-incidents"
-	title := "Status Page for Incidents"
 
-	t.Run("add_status_page", func(t *testing.T) {
-		err = client.AddStatusPage(ctx, title, slug)
+	err := client.AddStatusPage(ctx, "Status Page for Incidents", slug)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		err := client.DeleteStatusPage(context.WithoutCancel(ctx), slug)
 		require.NoError(t, err)
 	})
 
-	t.Run("post_incident", func(t *testing.T) {
-		incident := &statuspage.Incident{
-			Title:   "Service Degradation",
-			Content: "We are experiencing issues with our API service.",
-			Style:   statuspage.StyleWarning(),
-			Pin:     true,
-		}
+	incident := &statuspage.Incident{
+		Title:   "Service Degradation",
+		Content: "We are experiencing issues with our API service.",
+		Style:   statuspage.StyleWarning(),
+	}
 
-		err = client.PostIncident(ctx, slug, incident)
+	t.Run("post_incident_returns_id_and_pins", func(t *testing.T) {
+		err := client.PostIncident(ctx, slug, incident)
 		require.NoError(t, err)
+
+		require.Positive(t, incident.ID)
+		require.True(t, incident.Pin, "postIncident always pins")
+		require.True(t, incident.Active)
+		require.WithinDuration(t, time.Now(), incident.CreatedDate, time.Minute)
+		require.Zero(t, incident.LastUpdatedDate)
 	})
 
-	t.Run("update_incident", func(t *testing.T) {
-		incident := &statuspage.Incident{
-			Title:   "Major Outage",
-			Content: "All services are currently down. We are working on a fix.",
-			Style:   statuspage.StyleDanger(),
-			Pin:     true,
-		}
+	t.Run("post_incident_with_id_updates", func(t *testing.T) {
+		id := incident.ID
+		incident.Title = "Major Outage"
 
-		err = client.PostIncident(ctx, slug, incident)
+		err := client.PostIncident(ctx, slug, incident)
 		require.NoError(t, err)
+
+		require.Equal(t, id, incident.ID)
+		require.Equal(t, "Major Outage", incident.Title)
 	})
+
+	t.Run("edit_incident_honors_pin", func(t *testing.T) {
+		incident.Content = "All services are currently down."
+		incident.Style = statuspage.StyleDanger()
+		incident.Pin = false
+
+		err := client.EditIncident(ctx, slug, incident)
+		require.NoError(t, err)
+
+		require.False(t, incident.Pin)
+		require.Equal(t, statuspage.StyleDanger(), incident.Style)
+		require.WithinDuration(t, time.Now(), incident.LastUpdatedDate, time.Minute)
+	})
+
+	t.Run("edit_incident_replaces_invalid_style", func(t *testing.T) {
+		incident.Style = "invalid"
+
+		err := client.EditIncident(ctx, slug, incident)
+		require.NoError(t, err)
+
+		require.Equal(t, statuspage.StyleWarning(), incident.Style)
+	})
+
+	t.Run("edit_incident_without_id", func(t *testing.T) {
+		err := client.EditIncident(ctx, slug, &statuspage.Incident{Title: "t", Content: "c"})
+		require.Error(t, err)
+	})
+
+	t.Run("get_incident", func(t *testing.T) {
+		got, err := client.GetIncident(ctx, slug, incident.ID)
+		require.NoError(t, err)
+
+		require.Equal(t, incident.ID, got.ID)
+		require.Equal(t, "Major Outage", got.Title)
+		require.Equal(t, "All services are currently down.", got.Content)
+		require.Equal(t, statuspage.StyleWarning(), got.Style)
+		require.False(t, got.Pin)
+		require.True(t, got.Active)
+	})
+
+	t.Run("get_incident_history", func(t *testing.T) {
+		history, err := client.GetIncidentHistory(ctx, slug, "")
+		require.NoError(t, err)
+
+		require.EqualValues(t, 1, history.Total)
+		require.Len(t, history.Incidents, 1)
+		require.False(t, history.HasMore)
+		require.Empty(t, history.NextCursor)
+	})
+
+	pin := func(t *testing.T) {
+		t.Helper()
+
+		incident.Pin = true
+
+		err := client.EditIncident(ctx, slug, incident)
+		require.NoError(t, err)
+		require.True(t, incident.Pin)
+	}
 
 	t.Run("unpin_incident", func(t *testing.T) {
-		err = client.UnpinIncident(ctx, slug)
-		require.NoError(t, err)
-	})
+		pin(t)
 
-	t.Run("post_info_incident", func(t *testing.T) {
-		incident := &statuspage.Incident{
-			Title:   "Maintenance Window",
-			Content: "Scheduled maintenance in progress.",
-			Style:   statuspage.StyleInfo(),
-			Pin:     true,
-		}
-
-		err = client.PostIncident(ctx, slug, incident)
-		require.NoError(t, err)
-	})
-
-	t.Run("post_primary_incident", func(t *testing.T) {
-		incident := &statuspage.Incident{
-			Title:   "New Feature Released",
-			Content: "We've just released a new feature!",
-			Style:   statuspage.StylePrimary(),
-			Pin:     true,
-		}
-
-		err = client.PostIncident(ctx, slug, incident)
-		require.NoError(t, err)
-	})
-
-	t.Run("cleanup", func(t *testing.T) {
 		err := client.UnpinIncident(ctx, slug)
 		require.NoError(t, err)
 
-		err = client.DeleteStatusPage(ctx, slug)
+		got, err := client.GetIncident(ctx, slug, incident.ID)
 		require.NoError(t, err)
+		require.False(t, got.Pin)
+	})
+
+	t.Run("resolve_incident", func(t *testing.T) {
+		pin(t)
+
+		resolved, err := client.ResolveIncident(ctx, slug, incident.ID)
+		require.NoError(t, err)
+
+		require.Equal(t, incident.ID, resolved.ID)
+		require.False(t, resolved.Active)
+		require.False(t, resolved.Pin)
+	})
+
+	t.Run("delete_incident", func(t *testing.T) {
+		err := client.DeleteIncident(ctx, slug, incident.ID)
+		require.NoError(t, err)
+
+		_, err = client.GetIncident(ctx, slug, incident.ID)
+		require.ErrorIs(t, err, kuma.ErrNotFound)
+
+		err = client.EditIncident(ctx, slug, incident)
+		require.ErrorIs(t, err, kuma.ErrNotFound)
+
+		err = client.DeleteIncident(ctx, slug, incident.ID)
+		require.ErrorIs(t, err, kuma.ErrNotFound)
+
+		_, err = client.ResolveIncident(ctx, slug, incident.ID)
+		require.ErrorIs(t, err, kuma.ErrNotFound)
+	})
+
+	t.Run("post_incident_with_unknown_id_creates", func(t *testing.T) {
+		deletedID := incident.ID
+
+		err := client.PostIncident(ctx, slug, incident)
+		require.NoError(t, err)
+
+		require.Positive(t, incident.ID)
+		require.NotEqual(t, deletedID, incident.ID)
+		require.Zero(t, incident.CreatedDate, "the answer lacks the created date")
+
+		got, err := client.GetIncident(ctx, slug, incident.ID)
+		require.NoError(t, err)
+		require.NotZero(t, got.CreatedDate)
+	})
+
+	t.Run("unknown_slug", func(t *testing.T) {
+		_, err := client.GetIncident(ctx, "test-status-incidents-missing", 1)
+		require.ErrorIs(t, err, kuma.ErrNotFound)
+
+		err = client.PostIncident(ctx, "test-status-incidents-missing", &statuspage.Incident{
+			Title:   "t",
+			Content: "c",
+		})
+		require.ErrorIs(t, err, kuma.ErrNotFound)
+	})
+}
+
+func TestClient_StatusPageIncidentPaging(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+
+	slug := "test-status-incident-paging"
+
+	err := client.AddStatusPage(ctx, "Status Page for Incident Paging", slug)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		err := client.DeleteStatusPage(context.WithoutCancel(ctx), slug)
+		require.NoError(t, err)
+	})
+
+	post := func(t *testing.T, title string) int64 {
+		t.Helper()
+
+		incident := &statuspage.Incident{Title: title, Content: "content", Style: statuspage.StyleInfo()}
+
+		err := client.PostIncident(ctx, slug, incident)
+		require.NoError(t, err)
+
+		return incident.ID
+	}
+
+	// The second batch leaves room for a part of the first one on page one, so
+	// the server's own cursor skips the rest of it. Neither batch exceeds a
+	// page, so every incident can be located wherever a second boundary falls.
+	const (
+		older = 5
+		newer = 8
+	)
+
+	ids := make([]int64, 0, older+newer)
+
+	for i := range older {
+		ids = append(ids, post(t, fmt.Sprintf("older %d", i)))
+	}
+
+	time.Sleep(1100 * time.Millisecond)
+
+	for i := range newer {
+		ids = append(ids, post(t, fmt.Sprintf("newer %d", i)))
+	}
+
+	t.Run("first_page", func(t *testing.T) {
+		history, err := client.GetIncidentHistory(ctx, slug, "")
+		require.NoError(t, err)
+
+		require.EqualValues(t, older+newer, history.Total)
+		require.Len(t, history.Incidents, 10)
+	})
+
+	t.Run("every_incident_is_located", func(t *testing.T) {
+		for _, id := range ids {
+			got, err := client.GetIncident(ctx, slug, id)
+			require.NoError(t, err)
+			require.Equal(t, id, got.ID)
+		}
+	})
+
+	t.Run("missing_incident_is_not_found", func(t *testing.T) {
+		_, err := client.GetIncident(ctx, slug, -1)
+		require.ErrorIs(t, err, kuma.ErrNotFound)
 	})
 }
 
