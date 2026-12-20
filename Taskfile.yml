@@ -32,8 +32,16 @@ tasks:
 
   test:
     desc: Run all tests
+    vars:
+      RACE: &race
+        sh: |
+          if [ "$(uname -sm)" = "Linux aarch64" ] && ! grep -q '^ffff.*\[stack\]' /proc/self/maps; then
+            echo "WARNING: race detector needs a 48-bit address space, running without -race" >&2
+          else
+            echo "-race"
+          fi
     cmds:
-      - go test -v -race -shuffle on -cover -timeout=180s -parallel=10 ./...
+      - go test -v {{.RACE}} -shuffle on -cover -timeout=180s -parallel=10 ./...
 
   test-debug:
     desc: Run all tests with verbose output
@@ -44,20 +52,17 @@ tasks:
 
   test-e2e:
     desc: Run end-to-end tests
+    vars:
+      RACE: *race
     env:
       E2E_TEST: "true"
     cmds:
-      - go test -v -race -shuffle on -coverprofile coverage.out -timeout 480s ./...
+      - go test -v {{.RACE}} -shuffle on -coverprofile coverage.out -timeout 480s ./...
 
   test-e2e-cover-report:
     desc: Show coverage report for existing coverage.out or run end-to-end tests and generate coverage report
-    preconditions:
-      - test -f coverage.out
     cmds:
-      - |
-        if [ ! -f "coverage.out" ]; then
-          go test -v -shuffle on -coverprofile coverage.out -timeout 240s ./...
-        fi
+      - test -f coverage.out || "{{.TASK_EXE}}" test-e2e
       - go tool cover -func=coverage.out | sort -k3 -rn
 
   lint:
