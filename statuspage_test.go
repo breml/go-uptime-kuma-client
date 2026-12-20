@@ -223,7 +223,8 @@ func TestClient_StatusPageIncidents(t *testing.T) {
 		require.Positive(t, incident.ID)
 		require.True(t, incident.Pin, "postIncident always pins")
 		require.True(t, incident.Active)
-		require.NotEmpty(t, incident.CreatedDate)
+		require.WithinDuration(t, time.Now(), incident.CreatedDate, time.Minute)
+		require.Zero(t, incident.LastUpdatedDate)
 	})
 
 	t.Run("post_incident_with_id_updates", func(t *testing.T) {
@@ -247,7 +248,7 @@ func TestClient_StatusPageIncidents(t *testing.T) {
 
 		require.False(t, incident.Pin)
 		require.Equal(t, statuspage.StyleDanger(), incident.Style)
-		require.NotEmpty(t, incident.LastUpdatedDate)
+		require.WithinDuration(t, time.Now(), incident.LastUpdatedDate, time.Minute)
 	})
 
 	t.Run("edit_incident_replaces_invalid_style", func(t *testing.T) {
@@ -286,12 +287,30 @@ func TestClient_StatusPageIncidents(t *testing.T) {
 		require.Empty(t, history.NextCursor)
 	})
 
+	pin := func(t *testing.T) {
+		t.Helper()
+
+		incident.Pin = true
+
+		err := client.EditIncident(ctx, slug, incident)
+		require.NoError(t, err)
+		require.True(t, incident.Pin)
+	}
+
 	t.Run("unpin_incident", func(t *testing.T) {
+		pin(t)
+
 		err := client.UnpinIncident(ctx, slug)
 		require.NoError(t, err)
+
+		got, err := client.GetIncident(ctx, slug, incident.ID)
+		require.NoError(t, err)
+		require.False(t, got.Pin)
 	})
 
 	t.Run("resolve_incident", func(t *testing.T) {
+		pin(t)
+
 		resolved, err := client.ResolveIncident(ctx, slug, incident.ID)
 		require.NoError(t, err)
 
@@ -315,6 +334,21 @@ func TestClient_StatusPageIncidents(t *testing.T) {
 
 		_, err = client.ResolveIncident(ctx, slug, incident.ID)
 		require.ErrorIs(t, err, kuma.ErrNotFound)
+	})
+
+	t.Run("post_incident_with_unknown_id_creates", func(t *testing.T) {
+		deletedID := incident.ID
+
+		err := client.PostIncident(ctx, slug, incident)
+		require.NoError(t, err)
+
+		require.Positive(t, incident.ID)
+		require.NotEqual(t, deletedID, incident.ID)
+		require.Zero(t, incident.CreatedDate, "the answer lacks the created date")
+
+		got, err := client.GetIncident(ctx, slug, incident.ID)
+		require.NoError(t, err)
+		require.NotZero(t, got.CreatedDate)
 	})
 
 	t.Run("unknown_slug", func(t *testing.T) {
@@ -358,40 +392,45 @@ func TestClient_StatusPageIncidentPaging(t *testing.T) {
 		return incident.ID
 	}
 
-	oldestID := post(t, "oldest")
+	// The second batch leaves room for a part of the first one on page one, so
+	// the server's own cursor skips the rest of it. Neither batch exceeds a
+	// page, so every incident can be located wherever a second boundary falls.
+	const (
+		older = 5
+		newer = 8
+	)
 
-	// The created date has a precision of one second, and only an incident
-	// older than the last one of a page is listed on the next page.
+	ids := make([]int64, 0, older+newer)
+
+	for i := range older {
+		ids = append(ids, post(t, fmt.Sprintf("older %d", i)))
+	}
+
 	time.Sleep(1100 * time.Millisecond)
 
-	const newer = 11
-
 	for i := range newer {
-		post(t, fmt.Sprintf("newer %d", i))
+		ids = append(ids, post(t, fmt.Sprintf("newer %d", i)))
 	}
 
 	t.Run("first_page", func(t *testing.T) {
 		history, err := client.GetIncidentHistory(ctx, slug, "")
 		require.NoError(t, err)
 
-		require.EqualValues(t, newer+1, history.Total)
+		require.EqualValues(t, older+newer, history.Total)
 		require.Len(t, history.Incidents, 10)
-		require.True(t, history.HasMore)
-		require.NotEmpty(t, history.NextCursor)
 	})
 
-	t.Run("get_incident_on_later_page", func(t *testing.T) {
-		got, err := client.GetIncident(ctx, slug, oldestID)
-		require.NoError(t, err)
-
-		require.Equal(t, oldestID, got.ID)
-		require.Equal(t, "oldest", got.Title)
+	t.Run("every_incident_is_located", func(t *testing.T) {
+		for _, id := range ids {
+			got, err := client.GetIncident(ctx, slug, id)
+			require.NoError(t, err)
+			require.Equal(t, id, got.ID)
+		}
 	})
 
-	t.Run("not_located_when_history_skips_incidents", func(t *testing.T) {
+	t.Run("missing_incident_is_not_found", func(t *testing.T) {
 		_, err := client.GetIncident(ctx, slug, -1)
-		require.ErrorIs(t, err, kuma.ErrIncidentNotLocated)
-		require.NotErrorIs(t, err, kuma.ErrNotFound)
+		require.ErrorIs(t, err, kuma.ErrNotFound)
 	})
 }
 

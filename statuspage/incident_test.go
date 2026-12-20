@@ -3,6 +3,7 @@ package statuspage_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -22,6 +23,11 @@ func TestIncident_MarshalUnmarshal(t *testing.T) {
 				Content: "We are experiencing issues with our API service.",
 				Style:   "warning",
 				Pin:     true,
+
+				Active:          true,
+				CreatedDate:     time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+				LastUpdatedDate: time.Date(2026, 1, 2, 4, 5, 6, 0, time.UTC),
+				StatusPageID:    3,
 			},
 		},
 		{
@@ -66,6 +72,34 @@ func TestIncident_MarshalUnmarshal(t *testing.T) {
 			require.Equal(t, tt.incident, got)
 		})
 	}
+}
+
+func TestIncident_UnmarshalServerPayload(t *testing.T) {
+	const payload = `{"id":1,"style":"info","title":"t","content":"c","pin":true,"active":true,` +
+		`"createdDate":"2026-01-02 03:04:05","lastUpdatedDate":null,"status_page_id":3}`
+
+	got := statuspage.Incident{LastUpdatedDate: time.Now()}
+
+	err := json.Unmarshal([]byte(payload), &got)
+	require.NoError(t, err)
+
+	require.Equal(t, statuspage.Incident{
+		ID:           1,
+		Title:        "t",
+		Content:      "c",
+		Style:        "info",
+		Pin:          true,
+		Active:       true,
+		CreatedDate:  time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		StatusPageID: 3,
+	}, got)
+}
+
+func TestIncident_UnmarshalInvalidDate(t *testing.T) {
+	var got statuspage.Incident
+
+	err := json.Unmarshal([]byte(`{"id":1,"createdDate":"yesterday"}`), &got)
+	require.ErrorContains(t, err, "created date")
 }
 
 func TestIncident_OmitEmptyID(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/breml/go-uptime-kuma-client/statuspage"
 )
@@ -12,10 +13,11 @@ import (
 // found, but the incident history did not list every incident of the status
 // page either, so the incident may still exist.
 //
-// Uptime Kuma pages the history by created date with a strict "older than the
-// last incident of the previous page", and the created date has a precision of
-// one second. An incident created in the same second as the last one of a
-// full page is therefore never listed.
+// Uptime Kuma pages the history by created date, which has a precision of one
+// second. If more incidents than fit on a page (10) were created within the same
+// second, those that did not fit are never listed, and retrying does not help.
+// The error is also returned, for that call only, when incidents are created or
+// deleted while GetIncident is paging.
 var ErrIncidentNotLocated = errors.New("incident could not be located in the incident history")
 
 // Answers of Uptime Kuma to a slug or incident it does not know.
@@ -35,7 +37,6 @@ func incidentPayload(incident *statuspage.Incident) map[string]any {
 	}
 }
 
-// postIncidentPayload is the incident as postIncident takes it.
 func postIncidentPayload(incident *statuspage.Incident) map[string]any {
 	payload := incidentPayload(incident)
 	if incident.ID != 0 {
@@ -69,26 +70,38 @@ func (c *Client) incidentEmit(ctx context.Context, command string, args ...any) 
 	}
 }
 
-// decodeIncident copies the incident of an answer into incident.
+// decodeIncident replaces incident with the one of an answer. It decodes into a
+// new value, since a field the answer leaves out would keep its old value.
 func decodeIncident(response ackResponse, incident *statuspage.Incident) error {
 	if response.Incident == nil {
 		return errors.New("no incident in response")
 	}
 
-	err := convertToStruct(response.Incident, incident)
+	var stored statuspage.Incident
+
+	err := convertToStruct(response.Incident, &stored)
 	if err != nil {
 		return fmt.Errorf("decode incident: %w", err)
 	}
+
+	*incident = stored
 
 	return nil
 }
 
 // PostIncident creates an incident on a status page, or updates the one with
-// incident.ID if it is set. On success, incident holds the incident as the
-// server stored it, with its ID.
+// incident.ID if it is set. On success, incident is replaced with the server's
+// answer, its ID included, so posting the same incident again updates it. Reset
+// ID to create another one.
 //
-// Uptime Kuma always pins and activates a posted incident, whatever Pin is
-// set to. EditIncident honors Pin.
+// Uptime Kuma always pins and activates a posted incident, whatever Pin is set
+// to, so incident.Pin is true afterwards. To unpin it, set Pin to false again
+// and call EditIncident, which honors it.
+//
+// If the status page has no incident with incident.ID, Uptime Kuma creates a
+// new one with a new ID, and its answer lacks the CreatedDate. EditIncident
+// reports ErrNotFound instead. PostIncident returns ErrNotFound only if the
+// status page does not exist.
 func (c *Client) PostIncident(ctx context.Context, slug string, incident *statuspage.Incident) error {
 	response, err := c.incidentEmit(ctx, "postIncident", slug, postIncidentPayload(incident))
 	if err != nil {
@@ -104,11 +117,14 @@ func (c *Client) PostIncident(ctx context.Context, slug string, incident *status
 }
 
 // EditIncident updates the title, content, style and pin of the incident with
-// incident.ID on a status page. On success, incident holds the incident as the
-// server stored it.
+// incident.ID on a status page. On success, incident is replaced with the
+// incident as the server stored it. It returns ErrNotFound if the status page or
+// the incident does not exist.
 //
 // Uptime Kuma replaces a style it does not know, the empty one included, with
 // "warning".
+//
+// Requires Uptime Kuma 2.1 or later.
 func (c *Client) EditIncident(ctx context.Context, slug string, incident *statuspage.Incident) error {
 	if incident.ID == 0 {
 		return errors.New("edit incident: incident must have ID set")
@@ -127,7 +143,10 @@ func (c *Client) EditIncident(ctx context.Context, slug string, incident *status
 	return nil
 }
 
-// DeleteIncident deletes the incident with the given ID from a status page.
+// DeleteIncident deletes the incident with the given ID from a status page. It
+// returns ErrNotFound if the status page or the incident does not exist.
+//
+// Requires Uptime Kuma 2.1 or later.
 func (c *Client) DeleteIncident(ctx context.Context, slug string, incidentID int64) error {
 	_, err := c.incidentEmit(ctx, "deleteIncident", slug, incidentID)
 	if err != nil {
@@ -139,7 +158,9 @@ func (c *Client) DeleteIncident(ctx context.Context, slug string, incidentID int
 
 // ResolveIncident resolves the incident with the given ID on a status page:
 // it is no longer active and no longer pinned. It returns the resolved
-// incident.
+// incident, or ErrNotFound if the status page or the incident does not exist.
+//
+// Requires Uptime Kuma 2.1 or later.
 func (c *Client) ResolveIncident(
 	ctx context.Context,
 	slug string,
@@ -160,7 +181,8 @@ func (c *Client) ResolveIncident(
 	return &incident, nil
 }
 
-// UnpinIncident unpins every pinned incident of a status page.
+// UnpinIncident unpins every pinned incident of a status page. Uptime Kuma does
+// not report an unknown slug: the call succeeds without effect.
 func (c *Client) UnpinIncident(ctx context.Context, slug string) error {
 	_, err := c.syncEmit(ctx, "unpinIncident", slug)
 	if err != nil {
@@ -172,7 +194,14 @@ func (c *Client) UnpinIncident(ctx context.Context, slug string) error {
 
 // GetIncidentHistory returns one page of the incidents of a status page,
 // newest first. An empty cursor asks for the first page, the NextCursor of a
-// page for the one after it.
+// page for the one after it. It returns ErrNotFound if the status page does not
+// exist.
+//
+// Paging by NextCursor skips the incidents created in the same second as the
+// last one of a page that did not fit on it. The pages then hold fewer than
+// Total incidents.
+//
+// Requires Uptime Kuma 2.1 or later.
 func (c *Client) GetIncidentHistory(
 	ctx context.Context,
 	slug string,
@@ -212,50 +241,79 @@ func (c *Client) GetIncidentHistory(
 // It returns ErrNotFound if the status page or the incident does not exist,
 // and ErrIncidentNotLocated if the incident was not found but the history did
 // not list every incident of the status page.
+//
+// Requires Uptime Kuma 2.1 or later.
 func (c *Client) GetIncident(ctx context.Context, slug string, incidentID int64) (*statuspage.Incident, error) {
 	var (
+		before time.Time
 		cursor string
-		seen   int64
 		total  int64
 	)
 
-	for page := 0; ; page++ {
+	seen := map[int64]struct{}{}
+
+	for {
 		history, err := c.GetIncidentHistory(ctx, slug, cursor)
 		if err != nil {
 			return nil, fmt.Errorf("get incident %d: %w", incidentID, err)
 		}
 
-		// Incidents created while paging are newer than the first page and
-		// never listed, so they must not count towards the total either.
-		if page == 0 {
-			total = history.Total
-		}
+		// An incident deleted while paging is still in seen, so a total that
+		// dropped must not make the listing look complete.
+		total = max(total, history.Total)
 
-		for i := range history.Incidents {
-			if history.Incidents[i].ID == incidentID {
-				incident := history.Incidents[i]
+		for _, incident := range history.Incidents {
+			if incident.ID == incidentID {
 				return &incident, nil
 			}
+
+			seen[incident.ID] = struct{}{}
 		}
 
-		seen += int64(len(history.Incidents))
+		if !history.HasMore && int64(len(seen)) >= total {
+			return nil, fmt.Errorf("get incident %d: %w", incidentID, ErrNotFound)
+		}
 
-		if !history.HasMore || history.NextCursor == "" || history.NextCursor == cursor {
+		next, ok := nextIncidentsBefore(history, before)
+		if !ok {
 			break
 		}
 
-		cursor = history.NextCursor
+		before = next
+		cursor = next.Format(time.DateTime)
 	}
 
-	if seen < total {
-		return nil, fmt.Errorf(
-			"get incident %d: %d of %d incidents listed: %w",
-			incidentID,
-			seen,
-			total,
-			ErrIncidentNotLocated,
-		)
+	return nil, fmt.Errorf(
+		"get incident %d: %d of %d incidents listed: %w",
+		incidentID,
+		len(seen),
+		total,
+		ErrIncidentNotLocated,
+	)
+}
+
+// nextIncidentsBefore returns the time to list the incidents before for the
+// page following history, which listed those before the given time, zero for the
+// first page. It reports false if there is nothing more to list.
+//
+// The server's own cursor skips the incidents that share the second of the last
+// one of a page but did not fit on it. The next page therefore lists that second
+// again, unless history already started with it: then the second fills a whole
+// page, and only the server's cursor gets past it.
+func nextIncidentsBefore(history *statuspage.IncidentHistory, before time.Time) (time.Time, bool) {
+	if len(history.Incidents) == 0 {
+		return time.Time{}, false
 	}
 
-	return nil, fmt.Errorf("get incident %d: %w", incidentID, ErrNotFound)
+	last := history.Incidents[len(history.Incidents)-1].CreatedDate
+	if last.IsZero() {
+		return time.Time{}, false
+	}
+
+	overlap := last.Add(time.Second)
+	if before.IsZero() || overlap.Before(before) {
+		return overlap, true
+	}
+
+	return last, history.HasMore
 }

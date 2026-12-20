@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -59,6 +60,9 @@ type fakeSocketIOServer struct {
 	// carried the command, so it must not block: delayed frames belong on a
 	// goroutine of its own. swallowACKsAfterLogin takes precedence over it.
 	onCommand func(command string, ackID string)
+	// commandArgs holds the arguments of the commands passed to onCommand, as
+	// []json.RawMessage by ack ID.
+	commandArgs sync.Map
 	// pingInterval is the ping interval the handshake states, in milliseconds;
 	// zero states 50. The fake pings an idle poll after it, see
 	// fakePingPacket, so it is also how long a client that polls once per
@@ -195,6 +199,7 @@ func (s *fakeSocketIOServer) handleClientMessage(body []byte) {
 
 			if json.Unmarshal(socketIOData[i:], &frame) == nil && len(frame) > 0 {
 				_ = json.Unmarshal(frame[0], &command)
+				s.commandArgs.Store(ackID, frame[1:])
 			}
 
 			s.onCommand(command, ackID)
