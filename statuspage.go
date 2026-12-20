@@ -128,28 +128,3 @@ func (c *Client) DeleteStatusPage(ctx context.Context, slug string) error {
 
 	return nil
 }
-
-// PostIncident posts or updates an incident on a status page.
-func (c *Client) PostIncident(ctx context.Context, slug string, incident *statuspage.Incident) error {
-	incidentData, err := structToMap(incident)
-	if err != nil {
-		return fmt.Errorf("post incident: %w", err)
-	}
-
-	_, err = c.syncEmit(ctx, "postIncident", slug, incidentData)
-	if err != nil {
-		return fmt.Errorf("post incident: %w", err)
-	}
-
-	return nil
-}
-
-// UnpinIncident unpins the currently pinned incident on a status page.
-func (c *Client) UnpinIncident(ctx context.Context, slug string) error {
-	_, err := c.syncEmit(ctx, "unpinIncident", slug)
-	if err != nil {
-		return fmt.Errorf("unpin incident: %w", err)
-	}
-
-	return nil
-}

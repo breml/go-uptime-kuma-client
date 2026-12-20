@@ -1731,6 +1731,13 @@ type ackResponse struct {
 	Config          map[string]any `json:"config"`
 	PublicGroupList []any          `json:"publicGroupList"`
 	Incident        map[string]any `json:"incident"`
+
+	// Incidents, Total, NextCursor and HasMore are a page of the incident
+	// history, from a getIncidentHistory. NextCursor is null on the last page.
+	Incidents  []any   `json:"incidents"`
+	Total      int64   `json:"total"`
+	NextCursor *string `json:"nextCursor"`
+	HasMore    bool    `json:"hasMore"`
 }
 
 // unboundedCommands names the commands the operation budget does not apply to:
