@@ -61,13 +61,8 @@ tasks:
 
   test-e2e-cover-report:
     desc: Show coverage report for existing coverage.out or run end-to-end tests and generate coverage report
-    preconditions:
-      - test -f coverage.out
     cmds:
-      - |
-        if [ ! -f "coverage.out" ]; then
-          go test -v -shuffle on -coverprofile coverage.out -timeout 240s ./...
-        fi
+      - test -f coverage.out || "{{.TASK_EXE}}" test-e2e
       - go tool cover -func=coverage.out | sort -k3 -rn
 
   lint:
