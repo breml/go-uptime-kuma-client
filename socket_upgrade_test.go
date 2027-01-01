@@ -68,35 +68,16 @@ func newRefusedUpgradeServer(t *testing.T) (ctx context.Context, handler *refuse
 	return ctx, handler, server.URL
 }
 
-// requireSocketIOGoroutines waits for the goroutines of the socket.io client to
-// go down to the count before what is tested.
-func requireSocketIOGoroutines(t *testing.T, before int) {
-	t.Helper()
-
-	running, stack := before+1, ""
-
-	for range 100 {
-		running, stack = socketIOGoroutines()
-		if running <= before {
-			return
-		}
-
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	require.LessOrEqual(t, running, before, "the failed connection kept its goroutines running:\n%s", stack)
-}
-
 // TestNewRefusedUpgrade covers an upgrade to WebSocket the server refuses: New
 // reports it at once instead of waiting for its context, and leaves nothing of
-// the connection behind. It counts goroutines, so it does not run in parallel.
+// the connection behind. It looks for new goroutines, so it does not run in parallel.
 //
 //nolint:paralleltest // see above.
 func TestNewRefusedUpgrade(t *testing.T) {
 	ctx, handler, url := newRefusedUpgradeServer(t)
 	handler.offer.Store(true)
 
-	before, _ := socketIOGoroutines()
+	before := socketIOGoroutines()
 
 	_, err := kuma.New(ctx, url, "user", "password")
 	require.NoError(t, ctx.Err(), "New does not wait for its context")
@@ -104,7 +85,7 @@ func TestNewRefusedUpgrade(t *testing.T) {
 	require.ErrorContains(t, err, `bad status: 502 Bad Gateway: "refused"`)
 	require.Equal(t, int32(1), handler.upgrades.Load(), "not retried")
 
-	requireSocketIOGoroutines(t, before)
+	requireNoNewSocketIOGoroutines(t, before)
 }
 
 // TestResyncRefusedUpgrade is TestNewRefusedUpgrade for Resync, which leaves
@@ -119,7 +100,7 @@ func TestResyncRefusedUpgrade(t *testing.T) {
 
 	t.Cleanup(func() { _ = kumaClient.Disconnect() })
 
-	before, _ := socketIOGoroutines()
+	before := socketIOGoroutines()
 
 	handler.offer.Store(true)
 
@@ -132,7 +113,7 @@ func TestResyncRefusedUpgrade(t *testing.T) {
 	require.ErrorContains(t, err, `bad status: 502 Bad Gateway: "refused"`)
 	require.Equal(t, int32(1), handler.upgrades.Load(), "not retried")
 
-	requireSocketIOGoroutines(t, before)
+	requireNoNewSocketIOGoroutines(t, before)
 
 	msg, err := kumaClient.TestNotification(ctx, notification.Generic{
 		Base:           notification.Base{Name: "after the failed resync"},
