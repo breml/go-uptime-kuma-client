@@ -10,6 +10,11 @@ repository.
 - **Run Single Test**: `go test -run TestName ./path/to/package`
 - **Run Linter**: `task lint`
 - **Compile code**: `task build`
+- **Install dev tools**: `task install` builds them into `bin/` from `tools/go.mod`,
+  a module of its own, so that a tool never raises the library's Go version or
+  dependencies. Add or update tools there, not in the root `go.mod`.
+  lefthook has its own `tools/lefthook/go.mod`, because it needs an older
+  `gobwas/glob` than golangci-lint.
 
 ## Upstream Project
 
