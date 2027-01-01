@@ -43,7 +43,7 @@ func (s *droppedConnectServer) ServeHTTP(w http.ResponseWriter, r *http.Request)
 // TestDroppedConnect covers a socket.io CONNECT that cannot be sent over long
 // polling, which the library does not send again: New and Resync report it at
 // once instead of waiting for their context, and leave nothing of the
-// connection behind. It counts goroutines, so neither it nor its subtests run
+// connection behind. It looks for new goroutines, so neither it nor its subtests run
 // in parallel.
 //
 //nolint:paralleltest // see above.
@@ -73,13 +73,13 @@ func TestDroppedConnect(t *testing.T) {
 		ctx, handler, url := start(t)
 		handler.drop.Store(true)
 
-		before, _ := socketIOGoroutines()
+		before := socketIOGoroutines()
 
 		_, err := kuma.New(ctx, url, "user", "password")
 		require.NoError(t, ctx.Err(), "New does not wait for its context")
 		require.ErrorIs(t, err, io.EOF)
 
-		requireSocketIOGoroutines(t, before)
+		requireNoNewSocketIOGoroutines(t, before)
 	})
 
 	t.Run("Resync", func(t *testing.T) {
@@ -90,7 +90,7 @@ func TestDroppedConnect(t *testing.T) {
 
 		t.Cleanup(func() { _ = kumaClient.Disconnect() })
 
-		before, _ := socketIOGoroutines()
+		before := socketIOGoroutines()
 
 		handler.drop.Store(true)
 
@@ -101,7 +101,7 @@ func TestDroppedConnect(t *testing.T) {
 		require.NoError(t, resyncCtx.Err(), "Resync does not wait for its context")
 		require.ErrorIs(t, err, io.EOF)
 
-		requireSocketIOGoroutines(t, before)
+		requireNoNewSocketIOGoroutines(t, before)
 
 		msg, err := kumaClient.TestNotification(ctx, notification.Generic{
 			Base:           notification.Base{Name: "after the failed resync"},

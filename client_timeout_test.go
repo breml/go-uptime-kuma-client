@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -736,9 +737,7 @@ func TestNewConnectTimeoutDoesNotLeakTheDial(t *testing.T) {
 		server.Close()
 	})
 
-	// The rest of the suite keeps clients of its own connected, so only the
-	// growth over this baseline is this test's.
-	before, _ := socketIOGoroutines()
+	before := socketIOGoroutines()
 
 	_, err := kuma.New(
 		ctx,
@@ -752,52 +751,92 @@ func TestNewConnectTimeoutDoesNotLeakTheDial(t *testing.T) {
 
 	// The connection has to wind down on its own: the context that governs it
 	// is still alive and the caller was handed no *Client to disconnect.
-	running, stack := before+1, ""
+	requireNoNewSocketIOGoroutines(t, before)
+	require.NotContains(t, goroutineDump(), "chan receive (nil chan)",
+		"draining the spent connectErr channel blocks forever")
+}
+
+// socketIOPackage appears in the stack of every goroutine the socket.io client
+// runs, which is what socketIOGoroutines selects them by.
+const socketIOPackage = "go.socket.io"
+
+// goroutinePattern matches the ID of a goroutine in its stack, and the ID of
+// the goroutine that created it, which the main goroutine does not have.
+var goroutinePattern = regexp.MustCompile(`(?s)^goroutine (\d+) .*?(?:\ncreated by [^\n]* in goroutine (\d+)\n|$)`)
+
+// goroutineDump returns the stacks of all running goroutines.
+func goroutineDump() string {
+	buf := make([]byte, 1<<16)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return string(buf[:n])
+		}
+
+		buf = make([]byte, 2*len(buf))
+	}
+}
+
+// socketIOGoroutine is a running goroutine whose stack mentions
+// socketIOPackage.
+type socketIOGoroutine struct {
+	creator string
+	stack   string
+}
+
+// socketIOGoroutines returns the running goroutines of the socket.io client by
+// their ID.
+func socketIOGoroutines() map[string]socketIOGoroutine {
+	goroutines := map[string]socketIOGoroutine{}
+
+	for stack := range strings.SplitSeq(goroutineDump(), "\n\n") {
+		if !strings.Contains(stack, socketIOPackage) {
+			continue
+		}
+
+		match := goroutinePattern.FindStringSubmatch(stack)
+		if match == nil {
+			continue
+		}
+
+		goroutines[match[1]] = socketIOGoroutine{creator: match[2], stack: stack}
+	}
+
+	return goroutines
+}
+
+// requireNoNewSocketIOGoroutines waits for the goroutines of the socket.io
+// client that were started since before to end.
+//
+// The rest of the suite keeps clients of its own connected, and the library
+// reads every WebSocket message on a new goroutine, so neither the number nor
+// the IDs of their goroutines are stable. What a goroutine in before created
+// is therefore not new.
+func requireNoNewSocketIOGoroutines(t *testing.T, before map[string]socketIOGoroutine) {
+	t.Helper()
+
+	var leaked []string
 
 	for range 100 {
-		running, stack = socketIOGoroutines()
-		if running <= before {
-			break
+		leaked = nil
+
+		for id, goroutine := range socketIOGoroutines() {
+			_, known := before[id]
+			_, knownCreator := before[goroutine.creator]
+
+			if !known && !knownCreator {
+				leaked = append(leaked, goroutine.stack)
+			}
+		}
+
+		if len(leaked) == 0 {
+			return
 		}
 
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	require.NotContains(t, stack, "chan receive (nil chan)",
-		"draining the spent connectErr channel blocks forever")
-	require.LessOrEqual(t, running, before,
-		"the abandoned connection kept its goroutines running:\n%s", stack)
-}
-
-// socketIOPackage appears in the stack of every goroutine the socket.io client
-// runs, which is what socketIOGoroutines counts to tell a wound-down connection from
-// a leaked one.
-const socketIOPackage = "go.socket.io"
-
-// socketIOGoroutines counts the running goroutines whose stack mentions
-// socketIOPackage and returns the dump they were counted in.
-func socketIOGoroutines() (count int, dump string) {
-	buf := make([]byte, 1<<16)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			buf = buf[:n]
-
-			break
-		}
-
-		buf = make([]byte, 2*len(buf))
-	}
-
-	dump = string(buf)
-
-	for goroutine := range strings.SplitSeq(dump, "\n\n") {
-		if strings.Contains(goroutine, socketIOPackage) {
-			count++
-		}
-	}
-
-	return count, dump
+	require.Empty(t, leaked, "the failed connection kept its goroutines running:\n%s", strings.Join(leaked, "\n\n"))
 }
 
 // TestNewReadyGraceWithinCallerDeadline covers the caller that bounds New with
