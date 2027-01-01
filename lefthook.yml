@@ -28,6 +28,9 @@ pre-push:
     - name: Check go mod tidy
       run: go mod tidy
       stage_fixed: true
+    - name: Check go mod tidy for tools
+      run: go mod tidy -C tools && go mod tidy -C tools/lefthook
+      stage_fixed: true
     - name: Check go generate
       run: go generate ./... && git diff --exit-code -- '**/*_gen.go' '**/*_gen_test.go'
       stage_fixed: true
@@ -37,6 +40,6 @@ pre-push:
 commit-msg:
   jobs:
     - name: Build all hooks
-      run: go build -v -o bin/commit-msg-lint github.com/breml/githooks/cmd/commit-msg-lint
+      run: go build -C tools -v -o ../bin/commit-msg-lint github.com/breml/githooks/cmd/commit-msg-lint
     - name: Run all hooks
       run: bin/commit-msg-lint {1}
